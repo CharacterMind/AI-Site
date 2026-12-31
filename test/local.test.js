@@ -89,6 +89,8 @@ async function startRelay(extraEnv) {
     GROQ_BASE_URL: '',
     XAI_BASE_URL: '',
     GEMINI_BASE_URL: '',
+    RELAY_TOKEN: '',
+    DAILY_GLOBAL_LIMIT: '300',
     ...extraEnv,
   };
   const child = spawn(process.execPath, ['server.js'], {
@@ -127,6 +129,14 @@ function chatPayload(overrides = {}) {
     systemPrompt: 'You are a helpful character.',
     messages: [{ role: 'user', content: 'Hello there' }],
     ...overrides,
+  };
+}
+
+function chatHeaders(extra = {}) {
+  return {
+    Origin: ALLOWED_ORIGIN,
+    'Content-Type': 'application/json',
+    ...extra,
   };
 }
 
@@ -210,6 +220,7 @@ describe('Character.Mind chat relay', () => {
     assert.equal(res.headers.get('access-control-allow-origin'), ALLOWED_ORIGIN);
     assert.match(res.headers.get('access-control-allow-methods') || '', /POST/);
     assert.match(res.headers.get('access-control-allow-headers') || '', /Content-Type/i);
+    assert.match(res.headers.get('access-control-allow-headers') || '', /X-Relay-Token/i);
   });
 
   test('CORS denies unknown origins', async () => {
@@ -231,13 +242,27 @@ describe('Character.Mind chat relay', () => {
       },
       body: JSON.stringify(chatPayload()),
     });
+    assert.equal(chat.status, 403);
     assert.equal(chat.headers.get('access-control-allow-origin'), null);
+    const denied = await chat.json();
+    assert.equal(denied.code, 'forbidden_origin');
+  });
+
+  test('rejects POST /api/chat when Origin is missing', async () => {
+    const res = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(chatPayload()),
+    });
+    assert.equal(res.status, 403);
+    const body = await res.json();
+    assert.equal(body.code, 'forbidden_origin');
   });
 
   test('rejects invalid JSON with 400', async () => {
     const res = await fetch(`${relay.url}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: chatHeaders(),
       body: '{not json',
     });
     assert.equal(res.status, 400);
@@ -248,7 +273,7 @@ describe('Character.Mind chat relay', () => {
   test('rejects missing systemPrompt with 400', async () => {
     const res = await fetch(`${relay.url}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: chatHeaders(),
       body: JSON.stringify({ messages: [{ role: 'user', content: 'Hi' }] }),
     });
     assert.equal(res.status, 400);
@@ -259,7 +284,7 @@ describe('Character.Mind chat relay', () => {
   test('rejects a bad message role with 400', async () => {
     const res = await fetch(`${relay.url}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: chatHeaders(),
       body: JSON.stringify(
         chatPayload({
           messages: [{ role: 'system', content: 'nope' }],
@@ -318,7 +343,7 @@ describe('Character.Mind chat relay', () => {
 
     const res = await fetch(`${relay.url}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: chatHeaders(),
       body: JSON.stringify(chatPayload()),
     });
     assert.equal(res.status, 200);
@@ -337,7 +362,7 @@ describe('Character.Mind chat relay', () => {
     };
     const res = await fetch(`${relay.url}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: chatHeaders(),
       body: JSON.stringify(chatPayload()),
     });
     assert.equal(res.status, 429);
@@ -367,11 +392,113 @@ describe('no provider keys', () => {
   test('returns 503 no_provider when no keys are set', async () => {
     const res = await fetch(`${relay.url}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: chatHeaders(),
       body: JSON.stringify(chatPayload()),
     });
     assert.equal(res.status, 503);
     const body = await res.json();
     assert.equal(body.code, 'no_provider');
+  });
+});
+
+describe('daily global limit', () => {
+  let mock;
+  let relay;
+
+  before(async () => {
+    mock = await startMockGroq(async (req, res) => {
+      json(res, 200, {
+        choices: [{ message: { role: 'assistant', content: 'Limited reply' } }],
+      });
+    });
+    relay = await startRelay({
+      GROQ_API_KEY: 'test-groq-key',
+      GROQ_BASE_URL: mock.baseUrl,
+      DAILY_GLOBAL_LIMIT: '2',
+    });
+  });
+
+  after(async () => {
+    if (relay) await relay.stop();
+    if (mock) {
+      await new Promise((resolve) => mock.server.close(resolve));
+    }
+  });
+
+  test('returns 429 daily_limit after DAILY_GLOBAL_LIMIT is reached', async () => {
+    for (let i = 0; i < 2; i += 1) {
+      const ok = await fetch(`${relay.url}/api/chat`, {
+        method: 'POST',
+        headers: chatHeaders(),
+        body: JSON.stringify(chatPayload()),
+      });
+      assert.equal(ok.status, 200);
+    }
+
+    const limited = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: chatHeaders(),
+      body: JSON.stringify(chatPayload()),
+    });
+    assert.equal(limited.status, 429);
+    const body = await limited.json();
+    assert.equal(body.code, 'daily_limit');
+    assert.equal(typeof body.message, 'string');
+    assert.ok(body.message.length > 0);
+  });
+});
+
+describe('optional relay token', () => {
+  let mock;
+  let relay;
+  const token = 'test-relay-token';
+
+  before(async () => {
+    mock = await startMockGroq(async (req, res) => {
+      json(res, 200, {
+        choices: [{ message: { role: 'assistant', content: 'Token reply' } }],
+      });
+    });
+    relay = await startRelay({
+      GROQ_API_KEY: 'test-groq-key',
+      GROQ_BASE_URL: mock.baseUrl,
+      RELAY_TOKEN: token,
+    });
+  });
+
+  after(async () => {
+    if (relay) await relay.stop();
+    if (mock) {
+      await new Promise((resolve) => mock.server.close(resolve));
+    }
+  });
+
+  test('rejects chat when RELAY_TOKEN is set and X-Relay-Token is missing or wrong', async () => {
+    const missing = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: chatHeaders(),
+      body: JSON.stringify(chatPayload()),
+    });
+    assert.equal(missing.status, 401);
+    assert.equal((await missing.json()).code, 'unauthorized');
+
+    const wrong = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: chatHeaders({ 'X-Relay-Token': 'nope' }),
+      body: JSON.stringify(chatPayload()),
+    });
+    assert.equal(wrong.status, 401);
+    assert.equal((await wrong.json()).code, 'unauthorized');
+  });
+
+  test('accepts chat when X-Relay-Token matches RELAY_TOKEN', async () => {
+    const res = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: chatHeaders({ 'X-Relay-Token': token }),
+      body: JSON.stringify(chatPayload()),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.reply, 'Token reply');
   });
 });

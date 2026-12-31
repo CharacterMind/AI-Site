@@ -30,7 +30,9 @@ curl -s http://127.0.0.1:10000/healthz
 | `GROQ_API_KEY` | no* | Groq API key. First provider in the fallback chain. |
 | `XAI_API_KEY` | no* | xAI API key. Used if Groq is missing or fails. |
 | `GEMINI_API_KEY` | no* | Gemini API key. Used if Groq and xAI are missing or fail. |
-| `ALLOWED_ORIGINS` | no | Comma-separated browser origins allowed by CORS. Default: `https://mira-chat-0601.apps.grok.bot`. |
+| `ALLOWED_ORIGINS` | no | Comma-separated browser origins allowed to call `POST /api/chat`. Default: `https://mira-chat-0601.apps.grok.bot`. |
+| `DAILY_GLOBAL_LIMIT` | no | Max successful-path chat requests per UTC day across all clients. Default: `300`. Resets at UTC midnight. |
+| `RELAY_TOKEN` | no | Optional shared secret. When set, `POST /api/chat` must send a matching `X-Relay-Token` header. Leave unset for the public web app. Intended for future server-to-server use. |
 | `GROQ_BASE_URL` | no | Override Groq origin (default `https://api.groq.com`). Useful for local mocks. |
 | `XAI_BASE_URL` | no | Override xAI origin (default `https://api.x.ai`). |
 | `GEMINI_BASE_URL` | no | Override Gemini origin (default `https://generativelanguage.googleapis.com`). |
@@ -67,6 +69,15 @@ JSON body:
 
 `systemPrompt` is required. `messages` is optional and defaults to `[]`. Each message `role` must be `user` or `assistant`. `options` is optional.
 
+The request must include an `Origin` header whose value is in `ALLOWED_ORIGINS`. Browsers send this automatically on cross-origin `POST`. Missing or unknown origins are rejected; `Referer` is not accepted as a substitute.
+
+Abuse caps applied before the provider call:
+
+- Keep only the last 40 messages
+- Truncate `systemPrompt` to 12,000 characters
+- Truncate each message `content` to 4,000 characters
+- Cap `max_tokens` at 800 even if `options.max_tokens` is higher
+
 Success (`200`):
 
 ```json
@@ -78,18 +89,29 @@ Errors:
 | Status | `code` | When |
 | --- | --- | --- |
 | 400 | `invalid_json` / `invalid_request` | Invalid JSON, missing `systemPrompt`, or a bad message role |
+| 401 | `unauthorized` | `RELAY_TOKEN` is set and `X-Relay-Token` is missing or does not match |
+| 403 | `forbidden_origin` | `Origin` is missing or not in `ALLOWED_ORIGINS` |
 | 413 | `payload_too_large` | Body larger than ~200KB |
-| 429 | `rate_limited` | This IP exceeded 20 requests/minute, or every configured provider rate-limited |
+| 429 | `rate_limited` | This IP exceeded 10 requests/minute, or every configured provider rate-limited |
+| 429 | `daily_limit` | This IP exceeded 150 requests/day, or the global `DAILY_GLOBAL_LIMIT` was reached |
 | 502 | `provider_error` | Providers failed for a reason other than rate limiting |
 | 503 | `no_provider` | No provider API keys are configured |
 
 ### CORS
 
-The service echoes `Access-Control-Allow-Origin` only when the request `Origin` is in `ALLOWED_ORIGINS`. Preflight `OPTIONS` allows `POST` and the `Content-Type` header.
+The service echoes `Access-Control-Allow-Origin` only when the request `Origin` is in `ALLOWED_ORIGINS`. Preflight `OPTIONS` allows `POST` and the `Content-Type` and `X-Relay-Token` headers.
+
+`POST /api/chat` also requires that same allowed `Origin`. CORS alone is not enough: a missing or disallowed origin gets `403` `{ "code": "forbidden_origin" }`.
 
 ### Rate limit
 
-`POST /api/chat` is limited to 20 requests per minute per IP. The first `x-forwarded-for` entry is used when present.
+`POST /api/chat` is limited per IP to 10 requests per minute and 150 requests per UTC day. A global cap of `DAILY_GLOBAL_LIMIT` (default 300) also applies and resets at UTC midnight. The first `x-forwarded-for` entry is used when present.
+
+These counters live in process memory, so a restart clears them.
+
+### Optional relay token
+
+If `RELAY_TOKEN` is set, requests must include `X-Relay-Token` with the same value. Comparison is constant-time. If the env var is unset, the token check is skipped. This is reserved for future server-to-server callers; the public Character.Mind web app does not need it today.
 
 ## Provider fallback
 
@@ -117,10 +139,12 @@ Environment variables to set in the Render dashboard (do not put them in the rep
 - `XAI_API_KEY` (optional fallback)
 - `GEMINI_API_KEY` (optional fallback)
 - `ALLOWED_ORIGINS` if the Character.Mind web app origin differs from the default
+- `DAILY_GLOBAL_LIMIT` if you want a daily cap other than 300
+- `RELAY_TOKEN` only if you later add a trusted server-to-server caller
 
 Render injects `PORT`. The process binds `0.0.0.0` so the service is reachable.
 
-The filesystem is ephemeral; this relay keeps no persistent state beyond an in-memory per-IP rate limit.
+The filesystem is ephemeral; this relay keeps no persistent state beyond in-memory rate and daily counters.
 
 ## Tests
 

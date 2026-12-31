@@ -1,12 +1,19 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const http = require('node:http');
 const { URL } = require('node:url');
 
 const DEFAULT_PORT = 10000;
 const MAX_BODY_BYTES = 200 * 1024;
-const RATE_LIMIT_MAX = 20;
+const RATE_LIMIT_MAX = 10;
 const RATE_LIMIT_WINDOW_MS = 60_000;
+const DAILY_IP_LIMIT = 150;
+const DEFAULT_DAILY_GLOBAL_LIMIT = 300;
+const MAX_MESSAGES = 40;
+const MAX_SYSTEM_PROMPT_CHARS = 12_000;
+const MAX_CONTENT_CHARS = 4_000;
+const MAX_TOKENS_CAP = 800;
 const PROVIDER_TIMEOUT_MS = 30_000;
 
 const DEFAULT_ALLOWED_ORIGINS = 'https://mira-chat-0601.apps.grok.bot';
@@ -25,6 +32,11 @@ const DEFAULT_MAX_TOKENS = 600;
 const DEFAULT_REASONING_EFFORT = 'low';
 
 const rateLimitHits = new Map();
+let dailyWindow = {
+  day: utcDayKey(),
+  globalCount: 0,
+  perIp: new Map(),
+};
 
 function envString(name, fallback) {
   const value = process.env[name];
@@ -37,6 +49,49 @@ function allowedOrigins() {
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);
+}
+
+function utcDayKey(now = new Date()) {
+  return now.toISOString().slice(0, 10);
+}
+
+function dailyGlobalLimit() {
+  const raw = envString('DAILY_GLOBAL_LIMIT', String(DEFAULT_DAILY_GLOBAL_LIMIT));
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_DAILY_GLOBAL_LIMIT;
+  return Math.floor(parsed);
+}
+
+function relayToken() {
+  return envString('RELAY_TOKEN', '');
+}
+
+function requestOrigin(req) {
+  const origin = req.headers.origin;
+  return typeof origin === 'string' ? origin.trim() : '';
+}
+
+function hasAllowedOrigin(req) {
+  const origin = requestOrigin(req);
+  return Boolean(origin) && allowedOrigins().includes(origin);
+}
+
+function safeEqual(left, right) {
+  const a = Buffer.from(String(left), 'utf8');
+  const b = Buffer.from(String(right), 'utf8');
+  if (a.length !== b.length) {
+    crypto.timingSafeEqual(a, a);
+    return false;
+  }
+  return crypto.timingSafeEqual(a, b);
+}
+
+function hasValidRelayToken(req) {
+  const expected = relayToken();
+  if (!expected) return true;
+  const provided = req.headers['x-relay-token'];
+  if (typeof provided !== 'string') return false;
+  return safeEqual(provided, expected);
 }
 
 function groqBaseUrl() {
@@ -66,6 +121,8 @@ function redactSecrets(text) {
   for (const key of Object.values(keys)) {
     if (key) out = out.split(key).join('[redacted]');
   }
+  const token = relayToken();
+  if (token) out = out.split(token).join('[redacted]');
   return out.replace(/(Bearer\s+)[A-Za-z0-9._\-]+/gi, '$1[redacted]');
 }
 
@@ -106,6 +163,23 @@ function allowRequest(ip) {
   return true;
 }
 
+function ensureDailyWindow() {
+  const day = utcDayKey();
+  if (dailyWindow.day !== day) {
+    dailyWindow = { day, globalCount: 0, perIp: new Map() };
+  }
+}
+
+function allowDailyRequest(ip) {
+  ensureDailyWindow();
+  if (dailyWindow.globalCount >= dailyGlobalLimit()) return false;
+  const used = dailyWindow.perIp.get(ip) || 0;
+  if (used >= DAILY_IP_LIMIT) return false;
+  dailyWindow.globalCount += 1;
+  dailyWindow.perIp.set(ip, used + 1);
+  return true;
+}
+
 function corsHeaders(req) {
   const headers = {
     Vary: 'Origin',
@@ -114,7 +188,7 @@ function corsHeaders(req) {
   if (typeof origin === 'string' && allowedOrigins().includes(origin)) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS';
-    headers['Access-Control-Allow-Headers'] = 'Content-Type';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, X-Relay-Token';
   }
   return headers;
 }
@@ -214,7 +288,7 @@ function resolveOptions(options) {
   return {
     temperature: numberOr(opts.temperature, DEFAULT_TEMPERATURE),
     top_p: numberOr(opts.top_p, DEFAULT_TOP_P),
-    max_tokens: numberOr(opts.max_tokens, DEFAULT_MAX_TOKENS),
+    max_tokens: Math.min(numberOr(opts.max_tokens, DEFAULT_MAX_TOKENS), MAX_TOKENS_CAP),
     model: typeof opts.model === 'string' && opts.model.trim() ? opts.model.trim() : '',
     reasoning_effort:
       typeof opts.reasoning_effort === 'string' && opts.reasoning_effort.trim()
@@ -523,14 +597,58 @@ async function relayChat({ systemPrompt, messages, options }) {
   };
 }
 
+function capChatInput(systemPrompt, messages) {
+  return {
+    systemPrompt: systemPrompt.slice(0, MAX_SYSTEM_PROMPT_CHARS),
+    messages: messages.slice(-MAX_MESSAGES).map((message) => ({
+      role: message.role,
+      content: message.content.slice(0, MAX_CONTENT_CHARS),
+    })),
+  };
+}
+
 async function handleChat(req, res, headers) {
-  if (!allowRequest(clientIp(req))) {
+  if (!hasAllowedOrigin(req)) {
+    sendJson(
+      res,
+      403,
+      { code: 'forbidden_origin', message: 'This origin is not allowed to use the chat relay.' },
+      headers
+    );
+    return;
+  }
+
+  if (!hasValidRelayToken(req)) {
+    sendJson(
+      res,
+      401,
+      { code: 'unauthorized', message: 'A valid relay token is required.' },
+      headers
+    );
+    return;
+  }
+
+  const ip = clientIp(req);
+  if (!allowRequest(ip)) {
     sendJson(
       res,
       429,
       {
         code: 'rate_limited',
         message: 'Too many requests. Please wait a moment and try again.',
+      },
+      headers
+    );
+    return;
+  }
+
+  if (!allowDailyRequest(ip)) {
+    sendJson(
+      res,
+      429,
+      {
+        code: 'daily_limit',
+        message: 'The chat service has reached today\'s usage limit. Please try again tomorrow.',
       },
       headers
     );
@@ -563,11 +681,14 @@ async function handleChat(req, res, headers) {
     return;
   }
 
-  const messages = Array.isArray(parsed.messages) ? parsed.messages : [];
+  const capped = capChatInput(
+    parsed.systemPrompt,
+    Array.isArray(parsed.messages) ? parsed.messages : []
+  );
   const options = resolveOptions(parsed.options);
   const result = await relayChat({
-    systemPrompt: parsed.systemPrompt,
-    messages,
+    systemPrompt: capped.systemPrompt,
+    messages: capped.messages,
     options,
   });
   sendJson(res, result.status, result.body, headers);
