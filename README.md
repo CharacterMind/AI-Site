@@ -1,1 +1,131 @@
-# AI-Site
+# Character.Mind chat relay
+
+Small Node 20 HTTP service that relays Character.Mind chat requests to free LLM providers. API keys stay on the server in Render environment variables. The process uses only Node built-in `http` and `fetch` (no npm dependencies).
+
+## Requirements
+
+- Node.js 20 or newer
+
+## Run locally
+
+```bash
+export GROQ_API_KEY=your_groq_key
+# optional fallbacks:
+# export XAI_API_KEY=your_xai_key
+# export GEMINI_API_KEY=your_gemini_key
+npm start
+```
+
+The server listens on `0.0.0.0:$PORT` (default `10000`).
+
+```bash
+curl -s http://127.0.0.1:10000/healthz
+```
+
+## Environment variables
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `PORT` | no | Listen port. Defaults to `10000`. Render sets this automatically. |
+| `GROQ_API_KEY` | no* | Groq API key. First provider in the fallback chain. |
+| `XAI_API_KEY` | no* | xAI API key. Used if Groq is missing or fails. |
+| `GEMINI_API_KEY` | no* | Gemini API key. Used if Groq and xAI are missing or fail. |
+| `ALLOWED_ORIGINS` | no | Comma-separated browser origins allowed by CORS. Default: `https://mira-chat-0601.apps.grok.bot`. |
+| `GROQ_BASE_URL` | no | Override Groq origin (default `https://api.groq.com`). Useful for local mocks. |
+| `XAI_BASE_URL` | no | Override xAI origin (default `https://api.x.ai`). |
+| `GEMINI_BASE_URL` | no | Override Gemini origin (default `https://generativelanguage.googleapis.com`). |
+
+\*At least one provider key must be set or `POST /api/chat` returns `503` with `{ "code": "no_provider" }`.
+
+Never commit real keys. Put them in Render env vars or a local untracked `.env` that you load yourself.
+
+## Endpoints
+
+### `GET /healthz`
+
+Returns `200` with body `ok`. Used as the Render health check.
+
+### `POST /api/chat`
+
+JSON body:
+
+```json
+{
+  "systemPrompt": "You are Mira.",
+  "messages": [
+    { "role": "user", "content": "Hello" }
+  ],
+  "options": {
+    "temperature": 0.8,
+    "top_p": 0.95,
+    "max_tokens": 600,
+    "model": "openai/gpt-oss-120b",
+    "reasoning_effort": "low"
+  }
+}
+```
+
+`systemPrompt` is required. `messages` is optional and defaults to `[]`. Each message `role` must be `user` or `assistant`. `options` is optional.
+
+Success (`200`):
+
+```json
+{ "reply": "…", "provider": "groq", "model": "openai/gpt-oss-120b" }
+```
+
+Errors:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `invalid_json` / `invalid_request` | Invalid JSON, missing `systemPrompt`, or a bad message role |
+| 413 | `payload_too_large` | Body larger than ~200KB |
+| 429 | `rate_limited` | This IP exceeded 20 requests/minute, or every configured provider rate-limited |
+| 502 | `provider_error` | Providers failed for a reason other than rate limiting |
+| 503 | `no_provider` | No provider API keys are configured |
+
+### CORS
+
+The service echoes `Access-Control-Allow-Origin` only when the request `Origin` is in `ALLOWED_ORIGINS`. Preflight `OPTIONS` allows `POST` and the `Content-Type` header.
+
+### Rate limit
+
+`POST /api/chat` is limited to 20 requests per minute per IP. The first `x-forwarded-for` entry is used when present.
+
+## Provider fallback
+
+1. **Groq** — `https://api.groq.com/openai/v1/chat/completions`, default model `openai/gpt-oss-120b`, `reasoning_effort` `low`, `include_reasoning` false. Reasoning text is stripped from the reply. Defaults: temperature `0.8`, top_p `0.95`, max_tokens `600`. If Groq reports `model_not_found` or a decommissioned/404 model, the relay lists `/openai/v1/models`, prefers `openai/gpt-oss-120b`, then `openai/gpt-oss-20b`, then any chat model, and retries once.
+2. **xAI** — `https://api.x.ai/v1/chat/completions`, default model `grok-4.20-non-reasoning`.
+3. **Gemini** — `generateContent` with `systemInstruction`, default model `gemini-2.5-flash`.
+
+Providers without keys are skipped.
+
+## Render settings
+
+Create a **Web Service** from this repository.
+
+| Setting | Value |
+| --- | --- |
+| Runtime | Node |
+| Build Command | *(leave empty — no dependencies)* |
+| Start Command | `npm start` |
+| Health Check Path | `/healthz` |
+| Instance | Free or Starter is enough for this relay |
+
+Environment variables to set in the Render dashboard (do not put them in the repo):
+
+- `GROQ_API_KEY`
+- `XAI_API_KEY` (optional fallback)
+- `GEMINI_API_KEY` (optional fallback)
+- `ALLOWED_ORIGINS` if the Character.Mind web app origin differs from the default
+
+Render injects `PORT`. The process binds `0.0.0.0` so the service is reachable.
+
+The filesystem is ephemeral; this relay keeps no persistent state beyond an in-memory per-IP rate limit.
+
+## Tests
+
+```bash
+npm test
+```
+
+Tests start a local mock provider and point `GROQ_BASE_URL` at it. They do not call real LLM APIs and do not need keys.

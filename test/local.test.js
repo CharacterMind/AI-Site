@@ -1,0 +1,377 @@
+'use strict';
+
+const { after, before, describe, test } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const net = require('node:net');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const ROOT = path.join(__dirname, '..');
+const ALLOWED_ORIGIN = 'https://mira-chat-0601.apps.grok.bot';
+const DENIED_ORIGIN = 'https://evil.example';
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = address && typeof address === 'object' ? address.port : 0;
+      server.close((err) => (err ? reject(err) : resolve(port)));
+    });
+    server.on('error', reject);
+  });
+}
+
+function readRequestBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function startMockGroq(handler) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer(async (req, res) => {
+      try {
+        const raw = await readRequestBody(req);
+        await handler(req, res, raw);
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: err.message } }));
+      }
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      resolve({
+        server,
+        baseUrl: `http://127.0.0.1:${address.port}`,
+      });
+    });
+    server.on('error', reject);
+  });
+}
+
+function json(res, status, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(payload),
+  });
+  res.end(payload);
+}
+
+async function waitForHealth(port, timeoutMs = 5000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/healthz`);
+      if (res.ok) return;
+    } catch {
+      // server not up yet
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`Relay on port ${port} did not become healthy`);
+}
+
+async function startRelay(extraEnv) {
+  const port = await getFreePort();
+  const env = {
+    ...process.env,
+    PORT: String(port),
+    ALLOWED_ORIGINS: ALLOWED_ORIGIN,
+    GROQ_API_KEY: '',
+    XAI_API_KEY: '',
+    GEMINI_API_KEY: '',
+    GROQ_BASE_URL: '',
+    XAI_BASE_URL: '',
+    GEMINI_BASE_URL: '',
+    ...extraEnv,
+  };
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: ROOT,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk.toString('utf8');
+  });
+  child.on('exit', (code) => {
+    if (code && code !== 0) {
+      stderr += `\nrelay exited with ${code}`;
+    }
+  });
+  try {
+    await waitForHealth(port);
+  } catch (err) {
+    child.kill('SIGTERM');
+    throw new Error(`${err.message}\n${stderr}`);
+  }
+  return {
+    port,
+    child,
+    url: `http://127.0.0.1:${port}`,
+    async stop() {
+      child.kill('SIGTERM');
+      await new Promise((resolve) => child.once('exit', resolve));
+    },
+  };
+}
+
+function chatPayload(overrides = {}) {
+  return {
+    systemPrompt: 'You are a helpful character.',
+    messages: [{ role: 'user', content: 'Hello there' }],
+    ...overrides,
+  };
+}
+
+describe('Character.Mind chat relay', () => {
+  let mock;
+  let relay;
+  let mockState;
+
+  before(async () => {
+    mockState = {
+      chatCalls: [],
+      modelsCalls: 0,
+      chatHandler: null,
+    };
+
+    mock = await startMockGroq(async (req, res, raw) => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      if (req.method === 'GET' && url.pathname === '/openai/v1/models') {
+        mockState.modelsCalls += 1;
+        json(res, 200, {
+          data: [
+            { id: 'whisper-large-v3' },
+            { id: 'openai/gpt-oss-20b' },
+            { id: 'llama-3.1-8b-instant' },
+          ],
+        });
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/openai/v1/chat/completions') {
+        const body = raw ? JSON.parse(raw) : {};
+        mockState.chatCalls.push(body);
+        if (typeof mockState.chatHandler === 'function') {
+          mockState.chatHandler(req, res, body);
+          return;
+        }
+        json(res, 200, {
+          choices: [
+            {
+              message: {
+                role: 'assistant',
+                content: 'Mocked Groq reply',
+                reasoning: 'secret chain of thought',
+              },
+            },
+          ],
+        });
+        return;
+      }
+      json(res, 404, { error: { message: 'not found' } });
+    });
+
+    relay = await startRelay({
+      GROQ_API_KEY: 'test-groq-key',
+      GROQ_BASE_URL: mock.baseUrl,
+    });
+  });
+
+  after(async () => {
+    if (relay) await relay.stop();
+    if (mock) {
+      await new Promise((resolve) => mock.server.close(resolve));
+    }
+  });
+
+  test('GET /healthz returns 200 ok', async () => {
+    const res = await fetch(`${relay.url}/healthz`);
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), 'ok');
+  });
+
+  test('CORS allows the configured origin', async () => {
+    const res = await fetch(`${relay.url}/api/chat`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: ALLOWED_ORIGIN,
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'Content-Type',
+      },
+    });
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get('access-control-allow-origin'), ALLOWED_ORIGIN);
+    assert.match(res.headers.get('access-control-allow-methods') || '', /POST/);
+    assert.match(res.headers.get('access-control-allow-headers') || '', /Content-Type/i);
+  });
+
+  test('CORS denies unknown origins', async () => {
+    const res = await fetch(`${relay.url}/api/chat`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: DENIED_ORIGIN,
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'Content-Type',
+      },
+    });
+    assert.equal(res.headers.get('access-control-allow-origin'), null);
+
+    const chat = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: {
+        Origin: DENIED_ORIGIN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(chatPayload()),
+    });
+    assert.equal(chat.headers.get('access-control-allow-origin'), null);
+  });
+
+  test('rejects invalid JSON with 400', async () => {
+    const res = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{not json',
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.code, 'invalid_json');
+  });
+
+  test('rejects missing systemPrompt with 400', async () => {
+    const res = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'Hi' }] }),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.code, 'invalid_request');
+  });
+
+  test('rejects a bad message role with 400', async () => {
+    const res = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        chatPayload({
+          messages: [{ role: 'system', content: 'nope' }],
+        })
+      ),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.code, 'invalid_request');
+  });
+
+  test('successful chat uses the mocked Groq provider', async () => {
+    mockState.chatHandler = null;
+    mockState.chatCalls = [];
+    const res = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: {
+        Origin: ALLOWED_ORIGIN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(chatPayload()),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('access-control-allow-origin'), ALLOWED_ORIGIN);
+    const body = await res.json();
+    assert.equal(body.reply, 'Mocked Groq reply');
+    assert.equal(body.provider, 'groq');
+    assert.equal(body.model, 'openai/gpt-oss-120b');
+    assert.equal(mockState.chatCalls.length, 1);
+    assert.equal(mockState.chatCalls[0].model, 'openai/gpt-oss-120b');
+    assert.equal(mockState.chatCalls[0].reasoning_effort, 'low');
+    assert.equal(mockState.chatCalls[0].include_reasoning, false);
+    assert.equal(mockState.chatCalls[0].temperature, 0.8);
+    assert.equal(mockState.chatCalls[0].top_p, 0.95);
+    assert.equal(mockState.chatCalls[0].max_tokens, 600);
+    assert.equal(mockState.chatCalls[0].messages[0].role, 'system');
+  });
+
+  test('falls back after Groq model_not_found', async () => {
+    mockState.chatCalls = [];
+    mockState.modelsCalls = 0;
+    mockState.chatHandler = (_req, res, body) => {
+      if (body.model === 'openai/gpt-oss-120b') {
+        json(res, 404, {
+          error: {
+            message: 'The model `openai/gpt-oss-120b` has been decommissioned',
+            code: 'model_not_found',
+          },
+        });
+        return;
+      }
+      json(res, 200, {
+        choices: [{ message: { role: 'assistant', content: 'Fallback model reply' } }],
+      });
+    };
+
+    const res = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(chatPayload()),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.reply, 'Fallback model reply');
+    assert.equal(body.provider, 'groq');
+    assert.equal(body.model, 'openai/gpt-oss-20b');
+    assert.equal(mockState.modelsCalls, 1);
+    assert.equal(mockState.chatCalls.length, 2);
+    mockState.chatHandler = null;
+  });
+
+  test('returns 429 when the provider rate-limits', async () => {
+    mockState.chatHandler = (_req, res) => {
+      json(res, 429, { error: { message: 'Rate limit exceeded' } });
+    };
+    const res = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(chatPayload()),
+    });
+    assert.equal(res.status, 429);
+    const body = await res.json();
+    assert.equal(body.code, 'rate_limited');
+    assert.equal(typeof body.message, 'string');
+    assert.ok(body.message.length > 0);
+    mockState.chatHandler = null;
+  });
+});
+
+describe('no provider keys', () => {
+  let relay;
+
+  before(async () => {
+    relay = await startRelay({
+      GROQ_API_KEY: '',
+      XAI_API_KEY: '',
+      GEMINI_API_KEY: '',
+    });
+  });
+
+  after(async () => {
+    if (relay) await relay.stop();
+  });
+
+  test('returns 503 no_provider when no keys are set', async () => {
+    const res = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(chatPayload()),
+    });
+    assert.equal(res.status, 503);
+    const body = await res.json();
+    assert.equal(body.code, 'no_provider');
+  });
+});
