@@ -806,6 +806,7 @@ async function handleTts(req, res, headers) {
       audio: validated.audio,
       mimeType: validated.mimeType,
       allowSlow: validated.allowSlow,
+      refText: validated.refText,
     });
     res.writeHead(200, {
       'Content-Type': audio.contentType || 'audio/wav',

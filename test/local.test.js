@@ -7,6 +7,7 @@ const net = require('node:net');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { decode } = require('@msgpack/msgpack');
+const { POPPY_REF_TEXT } = require('../tts');
 
 const ROOT = path.join(__dirname, '..');
 const ALLOWED_ORIGIN = 'https://mira-chat-0601.apps.grok.bot';
@@ -761,8 +762,21 @@ describe('Fish Audio slow fallback', () => {
     assert.equal(fishState.calls[0].contentType, 'application/msgpack');
     assert.equal(fishState.calls[0].decoded.text, 'Hello from Poppy.');
     assert.equal(fishState.calls[0].decoded.format, 'mp3');
-    assert.equal(fishState.calls[0].decoded.references[0].text, '');
+    assert.equal(fishState.calls[0].decoded.references[0].text, POPPY_REF_TEXT);
     const refAudio = fishState.calls[0].decoded.references[0].audio;
     assert.equal(Buffer.from(refAudio).toString('utf8'), 'ID3fake-mp3-reference-clip');
+  });
+
+  test('uses optional ref_text as the Fish reference transcript', async () => {
+    fishState.calls = [];
+    const override = 'Custom Poppy reference transcript.';
+    const res = await fetch(`${relay.url}/tts`, {
+      method: 'POST',
+      headers: chatHeaders(),
+      body: JSON.stringify(ttsPayload({ allow_slow: true, ref_text: override })),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(fishState.calls.length, 1);
+    assert.equal(fishState.calls[0].decoded.references[0].text, override);
   });
 });

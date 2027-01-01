@@ -10,6 +10,8 @@ const FISH_MODEL = 's3-pro-free';
 const MAX_TEXT_CHARS = 600;
 const MAX_REF_BYTES = 2 * 1024 * 1024;
 const DEFAULT_ENDPOINT = '/generate_tts_audio';
+const POPPY_REF_TEXT =
+  "You try to escape? He'll kill you before you ever reach that front door. He's the reason I was trapped in that god-awful case for so long. You have no idea the things he's done. Let me help you kill him. Let me help you save everyone.";
 
 const DEFAULT_PARAMS = {
   text: 'text_input',
@@ -19,6 +21,7 @@ const DEFAULT_PARAMS = {
   seed: 'seed_num_input',
   cfg: 'cfgw_input',
   vad: 'vad_trim_input',
+  refText: '',
 };
 
 let cachedClient = {
@@ -118,7 +121,14 @@ function validateTtsBody(body) {
     }
     allowSlow = body.allow_slow;
   }
-  return { text, audio: decoded.buffer, mimeType: 'audio/mpeg', allowSlow };
+  let refText = POPPY_REF_TEXT;
+  if (body.ref_text !== undefined) {
+    if (typeof body.ref_text !== 'string') {
+      return { error: 'ref_text must be a string' };
+    }
+    refText = body.ref_text;
+  }
+  return { text, audio: decoded.buffer, mimeType: 'audio/mpeg', allowSlow, refText };
 }
 
 function remainingMs(deadline) {
@@ -171,6 +181,17 @@ function resolveApi(apiInfo) {
       seed: pickParam(parameters, (p) => /seed/i.test(p.parameter_name || p.label || ''), DEFAULT_PARAMS.seed),
       cfg: pickParam(parameters, (p) => /cfg|pace/i.test(p.parameter_name || p.label || ''), DEFAULT_PARAMS.cfg),
       vad: pickParam(parameters, (p) => /vad/i.test(p.parameter_name || p.label || ''), DEFAULT_PARAMS.vad),
+      refText: pickParam(
+        parameters,
+        (p) => {
+          const name = `${p.parameter_name || ''} ${p.label || ''}`;
+          return (
+            /ref[_ ]?text|reference[_ ]?(text|transcript)|transcript|prompt[_ ]?text/i.test(name) &&
+            !/audio/i.test(p.parameter_name || '')
+          );
+        },
+        DEFAULT_PARAMS.refText
+      ),
     },
   };
 }
@@ -280,7 +301,7 @@ function mockMp3() {
   return Buffer.from('ID3mock-fish-audio-mp3');
 }
 
-async function synthesizeFish({ text, audio }) {
+async function synthesizeFish({ text, audio, refText }) {
   if (process.env.FISH_MOCK === '1') {
     return { bytes: mockMp3(), contentType: 'audio/mpeg' };
   }
@@ -293,7 +314,7 @@ async function synthesizeFish({ text, audio }) {
   const payload = encode({
     text,
     format: 'mp3',
-    references: [{ audio: new Uint8Array(audio), text: '' }],
+    references: [{ audio: new Uint8Array(audio), text: refText || POPPY_REF_TEXT }],
   });
 
   const controller = new AbortController();
@@ -329,7 +350,7 @@ async function synthesizeFish({ text, audio }) {
   }
 }
 
-async function synthesizeSpeech({ text, audio, mimeType }) {
+async function synthesizeSpeech({ text, audio, mimeType, refText }) {
   if (process.env.TTS_MOCK === 'fail') {
     throw new Error('Hugging Face TTS mock failure');
   }
@@ -358,6 +379,7 @@ async function synthesizeSpeech({ text, audio, mimeType }) {
       [session.params.cfg]: 0.5,
     };
     if (session.params.vad) payload[session.params.vad] = false;
+    if (session.params.refText) payload[session.params.refText] = refText || POPPY_REF_TEXT;
 
     const result = await withTimeout(
       session.client.predict(session.endpoint, payload),
@@ -376,16 +398,16 @@ async function synthesizeSpeech({ text, audio, mimeType }) {
   }
 }
 
-async function synthesizeWithFallback({ text, audio, mimeType, allowSlow }) {
+async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refText }) {
   try {
-    const result = await synthesizeSpeech({ text, audio, mimeType });
+    const result = await synthesizeSpeech({ text, audio, mimeType, refText });
     return { ...result, provider: 'hf' };
   } catch (hfErr) {
     if (!allowSlow || !fishApiKey()) {
       throw hfErr;
     }
     try {
-      const result = await synthesizeFish({ text, audio });
+      const result = await synthesizeFish({ text, audio, refText });
       return { ...result, provider: 'fish' };
     } catch (fishErr) {
       throw new Error(`HF failed (${shortDetail(hfErr)}); Fish failed (${shortDetail(fishErr)})`);
@@ -400,6 +422,7 @@ module.exports = {
   FISH_MODEL,
   MAX_TEXT_CHARS,
   MAX_REF_BYTES,
+  POPPY_REF_TEXT,
   hfToken,
   fishApiKey,
   ttsConfigured,

@@ -120,7 +120,8 @@ JSON body:
   "text": "Hello from Poppy.",
   "ref_b64": "<base64 MP3 reference clip>",
   "ref_mime": "audio/mpeg",
-  "allow_slow": false
+  "allow_slow": false,
+  "ref_text": "optional reference transcript override"
 }
 ```
 
@@ -128,6 +129,7 @@ JSON body:
 - `ref_b64` is base64 of an MP3 clip, max 2 MB decoded.
 - `ref_mime` must be `audio/mpeg`.
 - `allow_slow` is an optional boolean and defaults to `false`.
+- `ref_text` is an optional reference transcript. If omitted, the relay uses Poppy's hardcoded clip transcript.
 - `Origin` must be in `ALLOWED_ORIGINS` (`403` otherwise).
 - JSON body limit for this route is about 3 MB.
 - Per-IP limit: 20 requests/minute.
@@ -148,7 +150,8 @@ The relay tries Hugging Face first (50s timeout). If that fails and `allow_slow`
 
 - `POST https://api.fish.audio/v1/tts`
 - Headers: `Authorization: Bearer <key>`, `model: s3-pro-free`, `Content-Type: application/msgpack`
-- Body: msgpack `{ text, format: "mp3", references: [{ audio: <raw ref bytes>, text: "" }] }`
+- Body: msgpack `{ text, format: "mp3", references: [{ audio: <raw ref bytes>, text: <ref_text or Poppy transcript> }] }`
+- Chatterbox currently has no reference-transcript argument, so `ref_text` is used on the Fish path. If the Space later adds that field, the relay will pass it through.
 - Timeout: 110s
 
 Success (`200`): raw audio bytes. Hugging Face typically returns `audio/wav` with `X-TTS-Provider: hf`. Fish returns `audio/mpeg` with `X-TTS-Provider: fish`.
