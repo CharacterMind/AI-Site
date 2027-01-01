@@ -57,6 +57,11 @@ function fishConfigured() {
   return Boolean(fishApiKey());
 }
 
+function fishReferenceId() {
+  const value = process.env.FISH_REFERENCE_ID;
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 function shortDetail(err) {
   const raw = err && err.message ? String(err.message) : 'TTS request failed';
   const token = hfToken();
@@ -357,11 +362,15 @@ async function synthesizeFish({ text, audio, refText, refs }) {
     Array.isArray(refs) && refs.length
       ? refs.map((item) => ({ audio: new Uint8Array(item.audio), text: item.text }))
       : [{ audio: new Uint8Array(audio), text: refText || POPPY_REF_TEXT }];
-  const payload = encode({
-    text,
-    format: 'mp3',
-    references,
-  });
+  // Prefer the trained Poppy voice model in Fish Audio when configured:
+  // a reference_id model sounds closer to the character than zero-shot
+  // reference clips guessed fresh on every request.
+  const referenceId = fishReferenceId();
+  const payload = encode(
+    referenceId
+      ? { text, format: 'mp3', reference_id: referenceId }
+      : { text, format: 'mp3', references }
+  );
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FISH_TIMEOUT_MS);
