@@ -3,10 +3,19 @@
 const crypto = require('node:crypto');
 const http = require('node:http');
 const { URL } = require('node:url');
+const {
+  hfToken,
+  ttsConfigured,
+  shortDetail,
+  validateTtsBody,
+  synthesizeSpeech,
+} = require('./tts');
 
 const DEFAULT_PORT = 10000;
 const MAX_BODY_BYTES = 200 * 1024;
+const MAX_TTS_BODY_BYTES = 3 * 1024 * 1024;
 const RATE_LIMIT_MAX = 10;
+const TTS_RATE_LIMIT_MAX = 20;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const DAILY_IP_LIMIT = 150;
 const DEFAULT_DAILY_GLOBAL_LIMIT = 300;
@@ -32,6 +41,7 @@ const DEFAULT_MAX_TOKENS = 600;
 const DEFAULT_REASONING_EFFORT = 'low';
 
 const rateLimitHits = new Map();
+const ttsRateLimitHits = new Map();
 let dailyWindow = {
   day: utcDayKey(),
   globalCount: 0,
@@ -123,6 +133,8 @@ function redactSecrets(text) {
   }
   const token = relayToken();
   if (token) out = out.split(token).join('[redacted]');
+  const huggingFace = hfToken();
+  if (huggingFace) out = out.split(huggingFace).join('[redacted]');
   return out.replace(/(Bearer\s+)[A-Za-z0-9._\-]+/gi, '$1[redacted]');
 }
 
@@ -180,6 +192,25 @@ function allowDailyRequest(ip) {
   return true;
 }
 
+function allowTtsRequest(ip) {
+  const now = Date.now();
+  if (ttsRateLimitHits.size > 5000) {
+    for (const [key, stamps] of ttsRateLimitHits) {
+      const kept = stamps.filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+      if (kept.length === 0) ttsRateLimitHits.delete(key);
+      else ttsRateLimitHits.set(key, kept);
+    }
+  }
+  const stamps = (ttsRateLimitHits.get(ip) || []).filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+  if (stamps.length >= TTS_RATE_LIMIT_MAX) {
+    ttsRateLimitHits.set(ip, stamps);
+    return false;
+  }
+  stamps.push(now);
+  ttsRateLimitHits.set(ip, stamps);
+  return true;
+}
+
 function corsHeaders(req) {
   const headers = {
     Vary: 'Origin',
@@ -207,7 +238,7 @@ function sendJson(res, status, body, headers) {
   send(res, status, body, headers, 'application/json; charset=utf-8');
 }
 
-function readBody(req) {
+function readBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -222,7 +253,7 @@ function readBody(req) {
     req.on('data', (chunk) => {
       if (settled) return;
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         const err = new Error('Request body too large');
         err.code = 'body_too_large';
         fail(err);
@@ -694,6 +725,94 @@ async function handleChat(req, res, headers) {
   sendJson(res, result.status, result.body, headers);
 }
 
+function sendTtsUnavailable(res, headers, detail) {
+  sendJson(
+    res,
+    503,
+    { error: 'tts_unavailable', detail: shortDetail({ message: detail }) },
+    headers
+  );
+}
+
+async function handleTts(req, res, headers) {
+  if (!hasAllowedOrigin(req)) {
+    sendJson(
+      res,
+      403,
+      { code: 'forbidden_origin', message: 'This origin is not allowed to use the chat relay.' },
+      headers
+    );
+    return;
+  }
+
+  if (!hasValidRelayToken(req)) {
+    sendJson(
+      res,
+      401,
+      { code: 'unauthorized', message: 'A valid relay token is required.' },
+      headers
+    );
+    return;
+  }
+
+  if (!allowTtsRequest(clientIp(req))) {
+    sendJson(
+      res,
+      429,
+      {
+        code: 'rate_limited',
+        message: 'Too many TTS requests. Please wait a moment and try again.',
+      },
+      headers
+    );
+    return;
+  }
+
+  let raw;
+  try {
+    raw = await readBody(req, MAX_TTS_BODY_BYTES);
+  } catch (err) {
+    if (err && err.code === 'body_too_large') {
+      sendJson(res, 413, { error: 'payload_too_large', detail: 'Request body is too large.' }, headers);
+      return;
+    }
+    sendJson(res, 400, { error: 'invalid_request', detail: 'Could not read request body.' }, headers);
+    return;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.toString('utf8') || '');
+  } catch {
+    sendJson(res, 400, { error: 'invalid_json', detail: 'Request body must be valid JSON.' }, headers);
+    return;
+  }
+
+  const validated = validateTtsBody(parsed);
+  if (validated.error) {
+    sendJson(res, 400, { error: 'invalid_request', detail: validated.error }, headers);
+    return;
+  }
+
+  try {
+    const audio = await synthesizeSpeech({
+      text: validated.text,
+      audio: validated.audio,
+      mimeType: validated.mimeType,
+    });
+    res.writeHead(200, {
+      'Content-Type': audio.contentType || 'audio/wav',
+      'Content-Length': audio.bytes.length,
+      'Cache-Control': 'no-store',
+      ...headers,
+    });
+    res.end(audio.bytes);
+  } catch (err) {
+    logError('TTS request failed', err && err.message ? err.message : 'unknown error');
+    sendTtsUnavailable(res, headers, shortDetail(err));
+  }
+}
+
 function requestPath(req) {
   try {
     return new URL(req.url || '/', 'http://localhost').pathname;
@@ -717,6 +836,11 @@ async function onRequest(req, res) {
     return;
   }
 
+  if (req.method === 'GET' && path === '/tts/health') {
+    sendJson(res, 200, { configured: ttsConfigured() }, headers);
+    return;
+  }
+
   if (req.method === 'POST' && path === '/api/chat') {
     try {
       await handleChat(req, res, headers);
@@ -729,6 +853,18 @@ async function onRequest(req, res) {
           { code: 'provider_error', message: 'The chat providers are unavailable right now.' },
           headers
         );
+      }
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && path === '/tts') {
+    try {
+      await handleTts(req, res, headers);
+    } catch (err) {
+      logError('Unhandled TTS error', err && err.message ? err.message : 'unknown error');
+      if (!res.headersSent) {
+        sendTtsUnavailable(res, headers, 'TTS request failed');
       }
     }
     return;
@@ -772,4 +908,5 @@ module.exports = {
   createServer,
   start,
   MAX_BODY_BYTES,
+  MAX_TTS_BODY_BYTES,
 };

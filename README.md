@@ -1,15 +1,18 @@
 # Character.Mind chat relay
 
-Small Node 20 HTTP service that relays Character.Mind chat requests to free LLM providers. API keys stay on the server in Render environment variables. The process uses only Node built-in `http` and `fetch` (no npm dependencies).
+Small Node 20 HTTP service that relays Character.Mind chat requests to free LLM providers and can synthesize speech through the Hugging Face Chatterbox Space. API keys and the Hugging Face token stay on the server in Render environment variables.
 
 ## Requirements
 
 - Node.js 20 or newer
+- `npm install` (needed for `@gradio/client`)
 
 ## Run locally
 
 ```bash
+npm install
 export GROQ_API_KEY=your_groq_key
+export HF_TOKEN=your_huggingface_read_token
 # optional fallbacks:
 # export XAI_API_KEY=your_xai_key
 # export GEMINI_API_KEY=your_gemini_key
@@ -20,6 +23,7 @@ The server listens on `0.0.0.0:$PORT` (default `10000`).
 
 ```bash
 curl -s http://127.0.0.1:10000/healthz
+curl -s http://127.0.0.1:10000/tts/health
 ```
 
 ## Environment variables
@@ -30,22 +34,29 @@ curl -s http://127.0.0.1:10000/healthz
 | `GROQ_API_KEY` | no* | Groq API key. First provider in the fallback chain. |
 | `XAI_API_KEY` | no* | xAI API key. Used if Groq is missing or fails. |
 | `GEMINI_API_KEY` | no* | Gemini API key. Used if Groq and xAI are missing or fail. |
-| `ALLOWED_ORIGINS` | no | Comma-separated browser origins allowed to call `POST /api/chat`. Default: `https://mira-chat-0601.apps.grok.bot`. |
-| `DAILY_GLOBAL_LIMIT` | no | Max successful-path chat requests per UTC day across all clients. Default: `300`. Resets at UTC midnight. |
-| `RELAY_TOKEN` | no | Optional shared secret. When set, `POST /api/chat` must send a matching `X-Relay-Token` header. Leave unset for the public web app. Intended for future server-to-server use. |
+| `HF_TOKEN` | no** | Hugging Face read token used for Chatterbox TTS. Read on every request and trimmed. Never logged or returned. |
+| `ALLOWED_ORIGINS` | no | Comma-separated origins allowed to call `POST /api/chat` and `POST /tts`. Default: `https://mira-chat-0601.apps.grok.bot`. |
+| `DAILY_GLOBAL_LIMIT` | no | Max chat requests per UTC day across all clients. Default: `300`. Resets at UTC midnight. |
+| `RELAY_TOKEN` | no | Optional shared secret. When set, `POST /api/chat` and `POST /tts` must send a matching `X-Relay-Token` header. Leave unset for the public web app. Intended for future server-to-server use. |
 | `GROQ_BASE_URL` | no | Override Groq origin (default `https://api.groq.com`). Useful for local mocks. |
 | `XAI_BASE_URL` | no | Override xAI origin (default `https://api.x.ai`). |
 | `GEMINI_BASE_URL` | no | Override Gemini origin (default `https://generativelanguage.googleapis.com`). |
 
-\*At least one provider key must be set or `POST /api/chat` returns `503` with `{ "code": "no_provider" }`.
+\*At least one chat provider key must be set or `POST /api/chat` returns `503` with `{ "code": "no_provider" }`.
 
-Never commit real keys. Put them in Render env vars or a local untracked `.env` that you load yourself.
+\*\*`POST /tts` returns `503` `{ "error": "tts_unavailable" }` if `HF_TOKEN` is missing.
+
+Never commit real keys or tokens. Put them in Render env vars or a local untracked `.env` that you load yourself.
 
 ## Endpoints
 
 ### `GET /healthz`
 
 Returns `200` with body `ok`. Used as the Render health check.
+
+### `GET /tts/health`
+
+Returns `200` `{ "configured": true }` when `HF_TOKEN` is set after trimming, otherwise `{ "configured": false }`. No secrets.
 
 ### `POST /api/chat`
 
@@ -69,7 +80,7 @@ JSON body:
 
 `systemPrompt` is required. `messages` is optional and defaults to `[]`. Each message `role` must be `user` or `assistant`. `options` is optional.
 
-The request must include an `Origin` header whose value is in `ALLOWED_ORIGINS`. Browsers send this automatically on cross-origin `POST`. Missing or unknown origins are rejected; `Referer` is not accepted as a substitute.
+The request must include an `Origin` header whose value is in `ALLOWED_ORIGINS`. The Character.Mind Next.js app sends `Origin: https://mira-chat-0601.apps.grok.bot` on server-to-server calls. Missing or unknown origins are rejected; `Referer` is not accepted as a substitute.
 
 Abuse caps applied before the provider call:
 
@@ -97,21 +108,56 @@ Errors:
 | 502 | `provider_error` | Providers failed for a reason other than rate limiting |
 | 503 | `no_provider` | No provider API keys are configured |
 
+### `POST /tts`
+
+JSON body:
+
+```json
+{
+  "text": "Hello from Poppy.",
+  "ref_b64": "<base64 MP3 reference clip>",
+  "ref_mime": "audio/mpeg"
+}
+```
+
+- `text` must be 1-600 characters. Longer text is rejected with `400`.
+- `ref_b64` is base64 of an MP3 clip, max 2 MB decoded.
+- `ref_mime` must be `audio/mpeg`.
+- `Origin` must be in `ALLOWED_ORIGINS` (`403` otherwise).
+- JSON body limit for this route is about 3 MB.
+- Per-IP limit: 20 requests/minute.
+
+The relay calls Hugging Face Space `ResembleAI/Chatterbox`, endpoint `/generate_tts_audio`, with:
+
+- `text_input`
+- `audio_prompt_path_input` (the uploaded reference clip)
+- `exaggeration_input`: `0.5`
+- `temperature_input`: `0.8`
+- `seed_num_input`: `0`
+- `cfgw_input`: `0.5`
+- `vad_trim_input`: `false`
+
+The Space itself truncates synthesis text to 300 characters.
+
+Success (`200`): raw audio bytes, typically `Content-Type: audio/wav`.
+
+On quota, timeout (50s), or Space errors: `503` `{ "error": "tts_unavailable", "detail": "short reason without secrets" }`. The app falls back to the browser voice on any non-200.
+
 ### CORS
 
 The service echoes `Access-Control-Allow-Origin` only when the request `Origin` is in `ALLOWED_ORIGINS`. Preflight `OPTIONS` allows `POST` and the `Content-Type` and `X-Relay-Token` headers.
 
-`POST /api/chat` also requires that same allowed `Origin`. CORS alone is not enough: a missing or disallowed origin gets `403` `{ "code": "forbidden_origin" }`.
+`POST /api/chat` and `POST /tts` also require that same allowed `Origin`. CORS alone is not enough: a missing or disallowed origin gets `403` `{ "code": "forbidden_origin" }`.
 
 ### Rate limit
 
-`POST /api/chat` is limited per IP to 10 requests per minute and 150 requests per UTC day. A global cap of `DAILY_GLOBAL_LIMIT` (default 300) also applies and resets at UTC midnight. The first `x-forwarded-for` entry is used when present.
+`POST /api/chat` is limited per IP to 10 requests per minute and 150 requests per UTC day. A global cap of `DAILY_GLOBAL_LIMIT` (default 300) also applies and resets at UTC midnight. `POST /tts` is limited per IP to 20 requests per minute. The first `x-forwarded-for` entry is used when present.
 
 These counters live in process memory, so a restart clears them.
 
 ### Optional relay token
 
-If `RELAY_TOKEN` is set, requests must include `X-Relay-Token` with the same value. Comparison is constant-time. If the env var is unset, the token check is skipped. This is reserved for future server-to-server callers; the public Character.Mind web app does not need it today.
+If `RELAY_TOKEN` is set, chat and TTS requests must include `X-Relay-Token` with the same value. Comparison is constant-time. If the env var is unset, the token check is skipped. This is reserved for future server-to-server callers; the public Character.Mind web app does not need it today.
 
 ## Provider fallback
 
@@ -128,7 +174,7 @@ Create a **Web Service** from this repository.
 | Setting | Value |
 | --- | --- |
 | Runtime | Node |
-| Build Command | *(leave empty — no dependencies)* |
+| Build Command | `npm install` |
 | Start Command | `npm start` |
 | Health Check Path | `/healthz` |
 | Instance | Free or Starter is enough for this relay |
@@ -138,13 +184,14 @@ Environment variables to set in the Render dashboard (do not put them in the rep
 - `GROQ_API_KEY`
 - `XAI_API_KEY` (optional fallback)
 - `GEMINI_API_KEY` (optional fallback)
-- `ALLOWED_ORIGINS` if the Character.Mind web app origin differs from the default
-- `DAILY_GLOBAL_LIMIT` if you want a daily cap other than 300
+- `HF_TOKEN` (Hugging Face read token for Chatterbox TTS)
+- `ALLOWED_ORIGINS=https://mira-chat-0601.apps.grok.bot` if it is not already set
+- `DAILY_GLOBAL_LIMIT` if you want a daily chat cap other than 300
 - `RELAY_TOKEN` only if you later add a trusted server-to-server caller
 
 Render injects `PORT`. The process binds `0.0.0.0` so the service is reachable.
 
-The filesystem is ephemeral; this relay keeps no persistent state beyond in-memory rate and daily counters.
+The filesystem is ephemeral; this relay keeps no persistent state beyond in-memory rate and daily counters and a cached Gradio client.
 
 ## Tests
 
@@ -152,4 +199,4 @@ The filesystem is ephemeral; this relay keeps no persistent state beyond in-memo
 npm test
 ```
 
-Tests start a local mock provider and point `GROQ_BASE_URL` at it. They do not call real LLM APIs and do not need keys.
+Tests start a local mock provider and point `GROQ_BASE_URL` at it. They do not call real LLM APIs and do not need keys. TTS route tests use validation checks and an optional local mock; they do not require a Hugging Face token.

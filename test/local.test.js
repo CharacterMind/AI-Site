@@ -91,6 +91,8 @@ async function startRelay(extraEnv) {
     GEMINI_BASE_URL: '',
     RELAY_TOKEN: '',
     DAILY_GLOBAL_LIMIT: '300',
+    HF_TOKEN: '',
+    TTS_MOCK: '',
     ...extraEnv,
   };
   const child = spawn(process.execPath, ['server.js'], {
@@ -500,5 +502,156 @@ describe('optional relay token', () => {
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.reply, 'Token reply');
+  });
+});
+
+function tinyMp3Base64() {
+  return Buffer.from('ID3fake-mp3-reference-clip').toString('base64');
+}
+
+function ttsPayload(overrides = {}) {
+  return {
+    text: 'Hello from Poppy.',
+    ref_b64: tinyMp3Base64(),
+    ref_mime: 'audio/mpeg',
+    ...overrides,
+  };
+}
+
+describe('TTS routes', () => {
+  let relay;
+
+  before(async () => {
+    relay = await startRelay({
+      GROQ_API_KEY: 'test-groq-key',
+      HF_TOKEN: '',
+      TTS_MOCK: '1',
+    });
+  });
+
+  after(async () => {
+    if (relay) await relay.stop();
+  });
+
+  test('GET /healthz still returns ok', async () => {
+    const res = await fetch(`${relay.url}/healthz`);
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), 'ok');
+  });
+
+  test('GET /tts/health reports configured false without HF_TOKEN', async () => {
+    const res = await fetch(`${relay.url}/tts/health`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body, { configured: false });
+  });
+
+  test('POST /tts rejects a missing Origin with 403', async () => {
+    const res = await fetch(`${relay.url}/tts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(ttsPayload()),
+    });
+    assert.equal(res.status, 403);
+    const body = await res.json();
+    assert.equal(body.code, 'forbidden_origin');
+  });
+
+  test('POST /tts accepts the Character.Mind Origin and returns mock audio', async () => {
+    const res = await fetch(`${relay.url}/tts`, {
+      method: 'POST',
+      headers: chatHeaders(),
+      body: JSON.stringify(ttsPayload()),
+    });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') || '', /audio\/wav/);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    assert.equal(bytes.slice(0, 4).toString('ascii'), 'RIFF');
+  });
+
+  test('POST /tts rejects text longer than 600 characters', async () => {
+    const res = await fetch(`${relay.url}/tts`, {
+      method: 'POST',
+      headers: chatHeaders(),
+      body: JSON.stringify(ttsPayload({ text: 'a'.repeat(601) })),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.error, 'invalid_request');
+  });
+
+  test('POST /tts rejects a non-mpeg reference mime type', async () => {
+    const res = await fetch(`${relay.url}/tts`, {
+      method: 'POST',
+      headers: chatHeaders(),
+      body: JSON.stringify(ttsPayload({ ref_mime: 'audio/wav' })),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.error, 'invalid_request');
+  });
+
+  test('POST /tts rejects a disallowed Origin with 403', async () => {
+    const res = await fetch(`${relay.url}/tts`, {
+      method: 'POST',
+      headers: {
+        Origin: DENIED_ORIGIN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(ttsPayload()),
+    });
+    assert.equal(res.status, 403);
+    const body = await res.json();
+    assert.equal(body.code, 'forbidden_origin');
+  });
+});
+
+describe('TTS health with token', () => {
+  let relay;
+
+  before(async () => {
+    relay = await startRelay({
+      HF_TOKEN: 'hf_test_token_not_a_real_secret_12',
+    });
+  });
+
+  after(async () => {
+    if (relay) await relay.stop();
+  });
+
+  test('GET /tts/health reports configured true when HF_TOKEN is set', async () => {
+    const res = await fetch(`${relay.url}/tts/health`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body, { configured: true });
+    assert.equal(JSON.stringify(body).includes('hf_'), false);
+  });
+});
+
+describe('TTS without mock or token', () => {
+  let relay;
+
+  before(async () => {
+    relay = await startRelay({
+      HF_TOKEN: '',
+      TTS_MOCK: '',
+    });
+  });
+
+  after(async () => {
+    if (relay) await relay.stop();
+  });
+
+  test('POST /tts returns 503 tts_unavailable when HF_TOKEN is missing', async () => {
+    const res = await fetch(`${relay.url}/tts`, {
+      method: 'POST',
+      headers: chatHeaders(),
+      body: JSON.stringify(ttsPayload()),
+    });
+    assert.equal(res.status, 503);
+    const body = await res.json();
+    assert.equal(body.error, 'tts_unavailable');
+    assert.equal(typeof body.detail, 'string');
+    assert.equal(body.detail.includes('hf_'), false);
   });
 });

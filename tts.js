@@ -1,0 +1,305 @@
+'use strict';
+
+const SPACE_ID = 'ResembleAI/Chatterbox';
+const TTS_TIMEOUT_MS = 50_000;
+const MAX_TEXT_CHARS = 600;
+const MAX_REF_BYTES = 2 * 1024 * 1024;
+const DEFAULT_ENDPOINT = '/generate_tts_audio';
+
+const DEFAULT_PARAMS = {
+  text: 'text_input',
+  audio: 'audio_prompt_path_input',
+  exaggeration: 'exaggeration_input',
+  temperature: 'temperature_input',
+  seed: 'seed_num_input',
+  cfg: 'cfgw_input',
+  vad: 'vad_trim_input',
+};
+
+let cachedClient = {
+  token: null,
+  client: null,
+  endpoint: DEFAULT_ENDPOINT,
+  params: { ...DEFAULT_PARAMS },
+};
+
+function hfToken() {
+  const value = process.env.HF_TOKEN;
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function ttsConfigured() {
+  return Boolean(hfToken());
+}
+
+function shortDetail(err) {
+  const raw = err && err.message ? String(err.message) : 'TTS request failed';
+  const token = hfToken();
+  let text = raw.replace(/\s+/g, ' ').trim();
+  if (token) text = text.split(token).join('[redacted]');
+  text = text.replace(/hf_[A-Za-z0-9]+/g, '[redacted]');
+  if (text.length > 180) text = `${text.slice(0, 177)}...`;
+  return text || 'TTS request failed';
+}
+
+function decodeRefAudio(refB64) {
+  if (typeof refB64 !== 'string' || !refB64.trim()) {
+    return { error: 'ref_b64 is required and must be a base64 string' };
+  }
+  let payload = refB64.trim();
+  const comma = payload.indexOf(',');
+  if (payload.startsWith('data:') && comma !== -1) {
+    payload = payload.slice(comma + 1);
+  }
+  payload = payload.replace(/\s+/g, '');
+  if (!payload || /[^A-Za-z0-9+/=]/.test(payload)) {
+    return { error: 'ref_b64 must be valid base64' };
+  }
+  let buffer;
+  try {
+    buffer = Buffer.from(payload, 'base64');
+  } catch {
+    return { error: 'ref_b64 must be valid base64' };
+  }
+  if (!buffer.length) {
+    return { error: 'ref_b64 decoded to empty audio' };
+  }
+  if (buffer.length > MAX_REF_BYTES) {
+    return { error: 'reference audio exceeds 2 MB decoded' };
+  }
+  return { buffer };
+}
+
+function validateTtsBody(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: 'Request body must be a JSON object' };
+  }
+  if (typeof body.text !== 'string') {
+    return { error: 'text is required and must be a string' };
+  }
+  if (body.text.length < 1 || body.text.length > MAX_TEXT_CHARS) {
+    return { error: 'text must be 1-600 characters' };
+  }
+  const text = body.text.trim();
+  if (!text) {
+    return { error: 'text must be 1-600 characters' };
+  }
+  if (body.ref_mime !== 'audio/mpeg') {
+    return { error: 'ref_mime must be audio/mpeg' };
+  }
+  const decoded = decodeRefAudio(body.ref_b64);
+  if (decoded.error) return decoded;
+  return { text, audio: decoded.buffer, mimeType: 'audio/mpeg' };
+}
+
+function remainingMs(deadline) {
+  return Math.max(1, deadline - Date.now());
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(label || 'TTS timed out');
+      err.code = 'timeout';
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function pickParam(parameters, matcher, fallback) {
+  const found = parameters.find((item) => matcher(item));
+  return (found && found.parameter_name) || fallback;
+}
+
+function resolveApi(apiInfo) {
+  const named = apiInfo && apiInfo.named_endpoints ? apiInfo.named_endpoints : {};
+  const endpoint =
+    Object.keys(named).find((name) => /generate_tts_audio|tts/i.test(name)) ||
+    Object.keys(named)[0] ||
+    DEFAULT_ENDPOINT;
+  const parameters = (named[endpoint] && named[endpoint].parameters) || [];
+  return {
+    endpoint,
+    params: {
+      text: pickParam(parameters, (p) => /text/i.test(p.parameter_name || p.label || ''), DEFAULT_PARAMS.text),
+      audio: pickParam(
+        parameters,
+        (p) => p.component === 'Audio' || /audio|ref/i.test(p.parameter_name || ''),
+        DEFAULT_PARAMS.audio
+      ),
+      exaggeration: pickParam(
+        parameters,
+        (p) => /exagger/i.test(p.parameter_name || p.label || ''),
+        DEFAULT_PARAMS.exaggeration
+      ),
+      temperature: pickParam(
+        parameters,
+        (p) => /temp/i.test(p.parameter_name || p.label || ''),
+        DEFAULT_PARAMS.temperature
+      ),
+      seed: pickParam(parameters, (p) => /seed/i.test(p.parameter_name || p.label || ''), DEFAULT_PARAMS.seed),
+      cfg: pickParam(parameters, (p) => /cfg|pace/i.test(p.parameter_name || p.label || ''), DEFAULT_PARAMS.cfg),
+      vad: pickParam(parameters, (p) => /vad/i.test(p.parameter_name || p.label || ''), DEFAULT_PARAMS.vad),
+    },
+  };
+}
+
+async function loadGradio() {
+  return import('@gradio/client');
+}
+
+async function getClient(token, deadline) {
+  if (cachedClient.client && cachedClient.token === token) {
+    return cachedClient;
+  }
+  const { Client } = await loadGradio();
+  const client = await withTimeout(
+    Client.connect(SPACE_ID, { hf_token: token, token }),
+    remainingMs(deadline),
+    'Timed out connecting to the TTS Space'
+  );
+  let resolved = { endpoint: DEFAULT_ENDPOINT, params: { ...DEFAULT_PARAMS } };
+  try {
+    const api = await withTimeout(client.view_api(), remainingMs(deadline), 'Timed out reading the TTS Space API');
+    resolved = resolveApi(api);
+  } catch {
+    // Keep the known Chatterbox endpoint and argument names.
+  }
+  cachedClient = { token, client, ...resolved };
+  return cachedClient;
+}
+
+function resetClientCache() {
+  cachedClient = {
+    token: null,
+    client: null,
+    endpoint: DEFAULT_ENDPOINT,
+    params: { ...DEFAULT_PARAMS },
+  };
+}
+
+function fileUrl(file) {
+  if (!file) return '';
+  if (typeof file === 'string') return file;
+  if (typeof file.url === 'string' && file.url) return file.url;
+  if (typeof file.path === 'string' && /^https?:\/\//i.test(file.path)) return file.path;
+  return '';
+}
+
+function contentTypeFor(headerValue, bytes) {
+  if (typeof headerValue === 'string' && headerValue.toLowerCase().startsWith('audio/')) {
+    return headerValue.split(';')[0].trim();
+  }
+  if (bytes.length >= 12 && bytes.slice(0, 4).toString('ascii') === 'RIFF') return 'audio/wav';
+  if (bytes.length >= 3 && bytes.slice(0, 3).toString('ascii') === 'ID3') return 'audio/mpeg';
+  if (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) return 'audio/mpeg';
+  return 'audio/wav';
+}
+
+async function downloadAudio(url, token, deadline) {
+  const headers = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), remainingMs(deadline));
+  try {
+    const response = await fetch(url, { headers, signal: controller.signal });
+    if (!response.ok) {
+      throw new Error(`Failed to download TTS audio (${response.status})`);
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!bytes.length) throw new Error('TTS Space returned empty audio');
+    return {
+      bytes,
+      contentType: contentTypeFor(response.headers.get('content-type'), bytes),
+    };
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      const timeout = new Error('Timed out downloading TTS audio');
+      timeout.code = 'timeout';
+      throw timeout;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function mockWav() {
+  const sampleRate = 8000;
+  const samples = 800;
+  const dataSize = samples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataSize, 40);
+  return buf;
+}
+
+async function synthesizeSpeech({ text, audio, mimeType }) {
+  if (process.env.TTS_MOCK === '1') {
+    return { bytes: mockWav(), contentType: 'audio/wav' };
+  }
+
+  const token = hfToken();
+  if (!token) {
+    const err = new Error('HF_TOKEN is not configured');
+    err.code = 'not_configured';
+    throw err;
+  }
+
+  const deadline = Date.now() + TTS_TIMEOUT_MS;
+  try {
+    const session = await getClient(token, deadline);
+    const { handle_file } = await loadGradio();
+    const blob = new Blob([audio], { type: mimeType || 'audio/mpeg' });
+    const payload = {
+      [session.params.text]: text,
+      [session.params.audio]: handle_file(blob),
+      [session.params.exaggeration]: 0.5,
+      [session.params.temperature]: 0.8,
+      [session.params.seed]: 0,
+      [session.params.cfg]: 0.5,
+    };
+    if (session.params.vad) payload[session.params.vad] = false;
+
+    const result = await withTimeout(
+      session.client.predict(session.endpoint, payload),
+      remainingMs(deadline),
+      'TTS Space timed out'
+    );
+    const file = result && Array.isArray(result.data) ? result.data[0] : result && result.data;
+    const url = fileUrl(file);
+    if (!url) {
+      throw new Error('TTS Space did not return an audio file');
+    }
+    return downloadAudio(url, token, deadline);
+  } catch (err) {
+    resetClientCache();
+    throw err;
+  }
+}
+
+module.exports = {
+  SPACE_ID,
+  TTS_TIMEOUT_MS,
+  MAX_TEXT_CHARS,
+  MAX_REF_BYTES,
+  hfToken,
+  ttsConfigured,
+  shortDetail,
+  validateTtsBody,
+  synthesizeSpeech,
+  resetClientCache,
+};

@@ -2,7 +2,7 @@
   "name": "character-mind-chat-relay",
   "version": "1.0.0",
   "private": true,
-  "description": "Server-side chat relay for Character.Mind. Keeps LLM API keys in Render env vars.",
+  "description": "Server-side chat and TTS relay for Character.Mind. Keeps provider tokens in Render env vars.",
   "main": "server.js",
   "engines": {
     "node": ">=20"
@@ -10,5 +10,8 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test"
+  },
+  "dependencies": {
+    "@gradio/client": "^2.9.0"
   }
 }
