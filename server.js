@@ -5,10 +5,12 @@ const http = require('node:http');
 const { URL } = require('node:url');
 const {
   hfToken,
+  fishApiKey,
   ttsConfigured,
+  fishConfigured,
   shortDetail,
   validateTtsBody,
-  synthesizeSpeech,
+  synthesizeWithFallback,
 } = require('./tts');
 
 const DEFAULT_PORT = 10000;
@@ -24,6 +26,7 @@ const MAX_SYSTEM_PROMPT_CHARS = 12_000;
 const MAX_CONTENT_CHARS = 4_000;
 const MAX_TOKENS_CAP = 800;
 const PROVIDER_TIMEOUT_MS = 30_000;
+const HTTP_REQUEST_TIMEOUT_MS = 180_000;
 
 const DEFAULT_ALLOWED_ORIGINS = 'https://mira-chat-0601.apps.grok.bot';
 const DEFAULT_GROQ_BASE = 'https://api.groq.com';
@@ -135,6 +138,8 @@ function redactSecrets(text) {
   if (token) out = out.split(token).join('[redacted]');
   const huggingFace = hfToken();
   if (huggingFace) out = out.split(huggingFace).join('[redacted]');
+  const fishKey = fishApiKey();
+  if (fishKey) out = out.split(fishKey).join('[redacted]');
   return out.replace(/(Bearer\s+)[A-Za-z0-9._\-]+/gi, '$1[redacted]');
 }
 
@@ -220,6 +225,7 @@ function corsHeaders(req) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS';
     headers['Access-Control-Allow-Headers'] = 'Content-Type, X-Relay-Token';
+    headers['Access-Control-Expose-Headers'] = 'X-TTS-Provider';
   }
   return headers;
 }
@@ -795,15 +801,17 @@ async function handleTts(req, res, headers) {
   }
 
   try {
-    const audio = await synthesizeSpeech({
+    const audio = await synthesizeWithFallback({
       text: validated.text,
       audio: validated.audio,
       mimeType: validated.mimeType,
+      allowSlow: validated.allowSlow,
     });
     res.writeHead(200, {
       'Content-Type': audio.contentType || 'audio/wav',
       'Content-Length': audio.bytes.length,
       'Cache-Control': 'no-store',
+      'X-TTS-Provider': audio.provider,
       ...headers,
     });
     res.end(audio.bytes);
@@ -837,7 +845,7 @@ async function onRequest(req, res) {
   }
 
   if (req.method === 'GET' && path === '/tts/health') {
-    sendJson(res, 200, { configured: ttsConfigured() }, headers);
+    sendJson(res, 200, { configured: ttsConfigured(), fish: fishConfigured() }, headers);
     return;
   }
 
@@ -874,7 +882,7 @@ async function onRequest(req, res) {
 }
 
 function createServer() {
-  return http.createServer((req, res) => {
+  const server = http.createServer((req, res) => {
     onRequest(req, res).catch((err) => {
       logError('Unhandled server error', err && err.message ? err.message : 'unknown error');
       if (!res.headersSent) {
@@ -882,6 +890,10 @@ function createServer() {
       }
     });
   });
+  server.requestTimeout = HTTP_REQUEST_TIMEOUT_MS;
+  server.timeout = HTTP_REQUEST_TIMEOUT_MS;
+  server.headersTimeout = Math.max(server.headersTimeout || 60_000, 65_000);
+  return server;
 }
 
 function start(port = Number(process.env.PORT) || DEFAULT_PORT) {

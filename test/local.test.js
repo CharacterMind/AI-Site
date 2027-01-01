@@ -6,6 +6,7 @@ const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { decode } = require('@msgpack/msgpack');
 
 const ROOT = path.join(__dirname, '..');
 const ALLOWED_ORIGIN = 'https://mira-chat-0601.apps.grok.bot';
@@ -93,6 +94,9 @@ async function startRelay(extraEnv) {
     DAILY_GLOBAL_LIMIT: '300',
     HF_TOKEN: '',
     TTS_MOCK: '',
+    FISH_API_KEY: '',
+    FISH_BASE_URL: '',
+    FISH_MOCK: '',
     ...extraEnv,
   };
   const child = spawn(process.execPath, ['server.js'], {
@@ -543,7 +547,7 @@ describe('TTS routes', () => {
     const res = await fetch(`${relay.url}/tts/health`);
     assert.equal(res.status, 200);
     const body = await res.json();
-    assert.deepEqual(body, { configured: false });
+    assert.deepEqual(body, { configured: false, fish: false });
   });
 
   test('POST /tts rejects a missing Origin with 403', async () => {
@@ -565,6 +569,8 @@ describe('TTS routes', () => {
     });
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type') || '', /audio\/wav/);
+    assert.equal(res.headers.get('x-tts-provider'), 'hf');
+    assert.match(res.headers.get('access-control-expose-headers') || '', /X-TTS-Provider/i);
     const bytes = Buffer.from(await res.arrayBuffer());
     assert.equal(bytes.slice(0, 4).toString('ascii'), 'RIFF');
   });
@@ -623,7 +629,7 @@ describe('TTS health with token', () => {
     const res = await fetch(`${relay.url}/tts/health`);
     assert.equal(res.status, 200);
     const body = await res.json();
-    assert.deepEqual(body, { configured: true });
+    assert.deepEqual(body, { configured: true, fish: false });
     assert.equal(JSON.stringify(body).includes('hf_'), false);
   });
 });
@@ -653,5 +659,110 @@ describe('TTS without mock or token', () => {
     assert.equal(body.error, 'tts_unavailable');
     assert.equal(typeof body.detail, 'string');
     assert.equal(body.detail.includes('hf_'), false);
+  });
+});
+
+describe('Fish Audio slow fallback', () => {
+  let fishMock;
+  let relay;
+  let fishState;
+
+  before(async () => {
+    fishState = { calls: [] };
+    fishMock = await new Promise((resolve, reject) => {
+      const server = http.createServer((req, res) => {
+        const chunks = [];
+        req.on('data', (chunk) => chunks.push(chunk));
+        req.on('end', () => {
+          const url = new URL(req.url, 'http://127.0.0.1');
+          if (req.method !== 'POST' || url.pathname !== '/v1/tts') {
+            json(res, 404, { error: 'not found' });
+            return;
+          }
+          const packed = Buffer.concat(chunks);
+          let decoded;
+          try {
+            decoded = decode(packed);
+          } catch (err) {
+            json(res, 400, { message: 'invalid msgpack' });
+            return;
+          }
+          fishState.calls.push({
+            authorization: req.headers.authorization,
+            model: req.headers.model,
+            contentType: req.headers['content-type'],
+            decoded,
+          });
+          const audio = Buffer.from('ID3mock-fish-fallback-mp3');
+          res.writeHead(200, {
+            'Content-Type': 'audio/mpeg',
+            'Content-Length': audio.length,
+          });
+          res.end(audio);
+        });
+      });
+      server.listen(0, '127.0.0.1', () => {
+        resolve({ server, baseUrl: `http://127.0.0.1:${server.address().port}` });
+      });
+      server.on('error', reject);
+    });
+
+    relay = await startRelay({
+      HF_TOKEN: '',
+      TTS_MOCK: 'fail',
+      FISH_API_KEY: 'fish-test-key-not-real',
+      FISH_BASE_URL: fishMock.baseUrl,
+    });
+  });
+
+  after(async () => {
+    if (relay) await relay.stop();
+    if (fishMock) {
+      await new Promise((resolve) => fishMock.server.close(resolve));
+    }
+  });
+
+  test('GET /tts/health reports fish true when FISH_API_KEY is set', async () => {
+    const res = await fetch(`${relay.url}/tts/health`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body, { configured: false, fish: true });
+    assert.equal(JSON.stringify(body).includes('fish-test-key'), false);
+  });
+
+  test('does not call Fish when HF fails and allow_slow is omitted', async () => {
+    fishState.calls = [];
+    const res = await fetch(`${relay.url}/tts`, {
+      method: 'POST',
+      headers: chatHeaders(),
+      body: JSON.stringify(ttsPayload()),
+    });
+    assert.equal(res.status, 503);
+    const body = await res.json();
+    assert.equal(body.error, 'tts_unavailable');
+    assert.equal(fishState.calls.length, 0);
+  });
+
+  test('falls back to Fish when HF fails and allow_slow is true', async () => {
+    fishState.calls = [];
+    const res = await fetch(`${relay.url}/tts`, {
+      method: 'POST',
+      headers: chatHeaders(),
+      body: JSON.stringify(ttsPayload({ allow_slow: true })),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'audio/mpeg');
+    assert.equal(res.headers.get('x-tts-provider'), 'fish');
+    const bytes = Buffer.from(await res.arrayBuffer());
+    assert.equal(bytes.toString('utf8'), 'ID3mock-fish-fallback-mp3');
+    assert.equal(fishState.calls.length, 1);
+    assert.equal(fishState.calls[0].authorization, 'Bearer fish-test-key-not-real');
+    assert.equal(fishState.calls[0].model, 's3-pro-free');
+    assert.equal(fishState.calls[0].contentType, 'application/msgpack');
+    assert.equal(fishState.calls[0].decoded.text, 'Hello from Poppy.');
+    assert.equal(fishState.calls[0].decoded.format, 'mp3');
+    assert.equal(fishState.calls[0].decoded.references[0].text, '');
+    const refAudio = fishState.calls[0].decoded.references[0].audio;
+    assert.equal(Buffer.from(refAudio).toString('utf8'), 'ID3fake-mp3-reference-clip');
   });
 });

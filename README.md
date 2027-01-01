@@ -1,11 +1,11 @@
 # Character.Mind chat relay
 
-Small Node 20 HTTP service that relays Character.Mind chat requests to free LLM providers and can synthesize speech through the Hugging Face Chatterbox Space. API keys and the Hugging Face token stay on the server in Render environment variables.
+Small Node 20 HTTP service that relays Character.Mind chat requests to free LLM providers and can synthesize speech through the Hugging Face Chatterbox Space, with Fish Audio as a slow fallback. API keys and tokens stay on the server in Render environment variables.
 
 ## Requirements
 
 - Node.js 20 or newer
-- `npm install` (needed for `@gradio/client`)
+- `npm install` (needed for `@gradio/client` and `@msgpack/msgpack`)
 
 ## Run locally
 
@@ -13,6 +13,7 @@ Small Node 20 HTTP service that relays Character.Mind chat requests to free LLM 
 npm install
 export GROQ_API_KEY=your_groq_key
 export HF_TOKEN=your_huggingface_read_token
+export FISH_API_KEY=your_fish_audio_key
 # optional fallbacks:
 # export XAI_API_KEY=your_xai_key
 # export GEMINI_API_KEY=your_gemini_key
@@ -35,6 +36,8 @@ curl -s http://127.0.0.1:10000/tts/health
 | `XAI_API_KEY` | no* | xAI API key. Used if Groq is missing or fails. |
 | `GEMINI_API_KEY` | no* | Gemini API key. Used if Groq and xAI are missing or fail. |
 | `HF_TOKEN` | no** | Hugging Face read token used for Chatterbox TTS. Read on every request and trimmed. Never logged or returned. |
+| `FISH_API_KEY` | no | Fish Audio API key for the slow TTS fallback. Read on every request and trimmed. Never logged or returned. |
+| `FISH_BASE_URL` | no | Override Fish Audio origin (default `https://api.fish.audio`). Useful for local mocks. |
 | `ALLOWED_ORIGINS` | no | Comma-separated origins allowed to call `POST /api/chat` and `POST /tts`. Default: `https://mira-chat-0601.apps.grok.bot`. |
 | `DAILY_GLOBAL_LIMIT` | no | Max chat requests per UTC day across all clients. Default: `300`. Resets at UTC midnight. |
 | `RELAY_TOKEN` | no | Optional shared secret. When set, `POST /api/chat` and `POST /tts` must send a matching `X-Relay-Token` header. Leave unset for the public web app. Intended for future server-to-server use. |
@@ -44,7 +47,7 @@ curl -s http://127.0.0.1:10000/tts/health
 
 \*At least one chat provider key must be set or `POST /api/chat` returns `503` with `{ "code": "no_provider" }`.
 
-\*\*`POST /tts` returns `503` `{ "error": "tts_unavailable" }` if `HF_TOKEN` is missing.
+\*\*`POST /tts` tries Hugging Face first. If that fails and `allow_slow` is not true, or `FISH_API_KEY` is unset, it returns `503` `{ "error": "tts_unavailable" }`.
 
 Never commit real keys or tokens. Put them in Render env vars or a local untracked `.env` that you load yourself.
 
@@ -56,7 +59,7 @@ Returns `200` with body `ok`. Used as the Render health check.
 
 ### `GET /tts/health`
 
-Returns `200` `{ "configured": true }` when `HF_TOKEN` is set after trimming, otherwise `{ "configured": false }`. No secrets.
+Returns `200` `{ "configured": <hf>, "fish": <bool> }`. `configured` is true when `HF_TOKEN` is set after trimming. `fish` is true when `FISH_API_KEY` is set after trimming. No secrets.
 
 ### `POST /api/chat`
 
@@ -116,13 +119,15 @@ JSON body:
 {
   "text": "Hello from Poppy.",
   "ref_b64": "<base64 MP3 reference clip>",
-  "ref_mime": "audio/mpeg"
+  "ref_mime": "audio/mpeg",
+  "allow_slow": false
 }
 ```
 
 - `text` must be 1-600 characters. Longer text is rejected with `400`.
 - `ref_b64` is base64 of an MP3 clip, max 2 MB decoded.
 - `ref_mime` must be `audio/mpeg`.
+- `allow_slow` is an optional boolean and defaults to `false`.
 - `Origin` must be in `ALLOWED_ORIGINS` (`403` otherwise).
 - JSON body limit for this route is about 3 MB.
 - Per-IP limit: 20 requests/minute.
@@ -139,13 +144,20 @@ The relay calls Hugging Face Space `ResembleAI/Chatterbox`, endpoint `/generate_
 
 The Space itself truncates synthesis text to 300 characters.
 
-Success (`200`): raw audio bytes, typically `Content-Type: audio/wav`.
+The relay tries Hugging Face first (50s timeout). If that fails and `allow_slow` is `true` and `FISH_API_KEY` is set, it calls Fish Audio as a slow fallback:
 
-On quota, timeout (50s), or Space errors: `503` `{ "error": "tts_unavailable", "detail": "short reason without secrets" }`. The app falls back to the browser voice on any non-200.
+- `POST https://api.fish.audio/v1/tts`
+- Headers: `Authorization: Bearer <key>`, `model: s3-pro-free`, `Content-Type: application/msgpack`
+- Body: msgpack `{ text, format: "mp3", references: [{ audio: <raw ref bytes>, text: "" }] }`
+- Timeout: 110s
+
+Success (`200`): raw audio bytes. Hugging Face typically returns `audio/wav` with `X-TTS-Provider: hf`. Fish returns `audio/mpeg` with `X-TTS-Provider: fish`.
+
+On quota, timeout, or provider errors: `503` `{ "error": "tts_unavailable", "detail": "short reason without secrets" }`. The app falls back to the browser voice on any non-200.
 
 ### CORS
 
-The service echoes `Access-Control-Allow-Origin` only when the request `Origin` is in `ALLOWED_ORIGINS`. Preflight `OPTIONS` allows `POST` and the `Content-Type` and `X-Relay-Token` headers.
+The service echoes `Access-Control-Allow-Origin` only when the request `Origin` is in `ALLOWED_ORIGINS`. Preflight `OPTIONS` allows `POST` and the `Content-Type` and `X-Relay-Token` headers. Successful TTS responses also expose `X-TTS-Provider` through `Access-Control-Expose-Headers`.
 
 `POST /api/chat` and `POST /tts` also require that same allowed `Origin`. CORS alone is not enough: a missing or disallowed origin gets `403` `{ "code": "forbidden_origin" }`.
 
@@ -185,11 +197,14 @@ Environment variables to set in the Render dashboard (do not put them in the rep
 - `XAI_API_KEY` (optional fallback)
 - `GEMINI_API_KEY` (optional fallback)
 - `HF_TOKEN` (Hugging Face read token for Chatterbox TTS)
+- `FISH_API_KEY` (Fish Audio key for the slow TTS fallback)
 - `ALLOWED_ORIGINS=https://mira-chat-0601.apps.grok.bot` if it is not already set
 - `DAILY_GLOBAL_LIMIT` if you want a daily chat cap other than 300
 - `RELAY_TOKEN` only if you later add a trusted server-to-server caller
 
 Render injects `PORT`. The process binds `0.0.0.0` so the service is reachable.
+
+Render web services allow HTTP responses to take up to 100 minutes, including on the Free plan. A Fish fallback request of about 115 seconds is within that limit. Free services still spin down after 15 minutes idle, and the first request after that can take about a minute to wake the instance. The Node server request timeout is set to 180 seconds so a 50s Hugging Face attempt plus a 110s Fish call can finish.
 
 The filesystem is ephemeral; this relay keeps no persistent state beyond in-memory rate and daily counters and a cached Gradio client.
 
@@ -199,4 +214,4 @@ The filesystem is ephemeral; this relay keeps no persistent state beyond in-memo
 npm test
 ```
 
-Tests start a local mock provider and point `GROQ_BASE_URL` at it. They do not call real LLM APIs and do not need keys. TTS route tests use validation checks and an optional local mock; they do not require a Hugging Face token.
+Tests start a local mock provider and point `GROQ_BASE_URL` at it. They do not call real LLM APIs and do not need keys. TTS route tests use validation checks and local mocks for Hugging Face and Fish Audio; they do not require provider tokens.

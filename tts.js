@@ -1,7 +1,12 @@
 'use strict';
 
+const { encode } = require('@msgpack/msgpack');
+
 const SPACE_ID = 'ResembleAI/Chatterbox';
 const TTS_TIMEOUT_MS = 50_000;
+const FISH_TIMEOUT_MS = 110_000;
+const DEFAULT_FISH_BASE = 'https://api.fish.audio';
+const FISH_MODEL = 's3-pro-free';
 const MAX_TEXT_CHARS = 600;
 const MAX_REF_BYTES = 2 * 1024 * 1024;
 const DEFAULT_ENDPOINT = '/generate_tts_audio';
@@ -28,15 +33,32 @@ function hfToken() {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function fishApiKey() {
+  const value = process.env.FISH_API_KEY;
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function fishBaseUrl() {
+  const value = process.env.FISH_BASE_URL;
+  if (typeof value === 'string' && value.trim()) return value.trim().replace(/\/+$/, '');
+  return DEFAULT_FISH_BASE;
+}
+
 function ttsConfigured() {
   return Boolean(hfToken());
+}
+
+function fishConfigured() {
+  return Boolean(fishApiKey());
 }
 
 function shortDetail(err) {
   const raw = err && err.message ? String(err.message) : 'TTS request failed';
   const token = hfToken();
+  const fishKey = fishApiKey();
   let text = raw.replace(/\s+/g, ' ').trim();
   if (token) text = text.split(token).join('[redacted]');
+  if (fishKey) text = text.split(fishKey).join('[redacted]');
   text = text.replace(/hf_[A-Za-z0-9]+/g, '[redacted]');
   if (text.length > 180) text = `${text.slice(0, 177)}...`;
   return text || 'TTS request failed';
@@ -89,7 +111,14 @@ function validateTtsBody(body) {
   }
   const decoded = decodeRefAudio(body.ref_b64);
   if (decoded.error) return decoded;
-  return { text, audio: decoded.buffer, mimeType: 'audio/mpeg' };
+  let allowSlow = false;
+  if (body.allow_slow !== undefined) {
+    if (typeof body.allow_slow !== 'boolean') {
+      return { error: 'allow_slow must be a boolean' };
+    }
+    allowSlow = body.allow_slow;
+  }
+  return { text, audio: decoded.buffer, mimeType: 'audio/mpeg', allowSlow };
 }
 
 function remainingMs(deadline) {
@@ -247,7 +276,63 @@ function mockWav() {
   return buf;
 }
 
+function mockMp3() {
+  return Buffer.from('ID3mock-fish-audio-mp3');
+}
+
+async function synthesizeFish({ text, audio }) {
+  if (process.env.FISH_MOCK === '1') {
+    return { bytes: mockMp3(), contentType: 'audio/mpeg' };
+  }
+
+  const key = fishApiKey();
+  if (!key) {
+    throw new Error('FISH_API_KEY is not configured');
+  }
+
+  const payload = encode({
+    text,
+    format: 'mp3',
+    references: [{ audio: new Uint8Array(audio), text: '' }],
+  });
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FISH_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${fishBaseUrl()}/v1/tts`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${key}`,
+        model: FISH_MODEL,
+        'Content-Type': 'application/msgpack',
+      },
+      body: Buffer.from(payload),
+      signal: controller.signal,
+    });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!response.ok) {
+      throw new Error(`Fish Audio request failed (${response.status})`);
+    }
+    if (!bytes.length) {
+      throw new Error('Fish Audio returned empty audio');
+    }
+    return { bytes, contentType: 'audio/mpeg' };
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      const timeout = new Error('Fish Audio timed out');
+      timeout.code = 'timeout';
+      throw timeout;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function synthesizeSpeech({ text, audio, mimeType }) {
+  if (process.env.TTS_MOCK === 'fail') {
+    throw new Error('Hugging Face TTS mock failure');
+  }
   if (process.env.TTS_MOCK === '1') {
     return { bytes: mockWav(), contentType: 'audio/wav' };
   }
@@ -291,15 +376,38 @@ async function synthesizeSpeech({ text, audio, mimeType }) {
   }
 }
 
+async function synthesizeWithFallback({ text, audio, mimeType, allowSlow }) {
+  try {
+    const result = await synthesizeSpeech({ text, audio, mimeType });
+    return { ...result, provider: 'hf' };
+  } catch (hfErr) {
+    if (!allowSlow || !fishApiKey()) {
+      throw hfErr;
+    }
+    try {
+      const result = await synthesizeFish({ text, audio });
+      return { ...result, provider: 'fish' };
+    } catch (fishErr) {
+      throw new Error(`HF failed (${shortDetail(hfErr)}); Fish failed (${shortDetail(fishErr)})`);
+    }
+  }
+}
+
 module.exports = {
   SPACE_ID,
   TTS_TIMEOUT_MS,
+  FISH_TIMEOUT_MS,
+  FISH_MODEL,
   MAX_TEXT_CHARS,
   MAX_REF_BYTES,
   hfToken,
+  fishApiKey,
   ttsConfigured,
+  fishConfigured,
   shortDetail,
   validateTtsBody,
   synthesizeSpeech,
+  synthesizeFish,
+  synthesizeWithFallback,
   resetClientCache,
 };
