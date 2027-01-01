@@ -24,7 +24,7 @@ const DEFAULT_DAILY_GLOBAL_LIMIT = 300;
 const MAX_MESSAGES = 40;
 const MAX_SYSTEM_PROMPT_CHARS = 12_000;
 const MAX_CONTENT_CHARS = 4_000;
-const MAX_TOKENS_CAP = 800;
+const MAX_TOKENS_CAP = 2000;
 const PROVIDER_TIMEOUT_MS = 30_000;
 const HTTP_REQUEST_TIMEOUT_MS = 180_000;
 
@@ -325,7 +325,12 @@ function resolveOptions(options) {
   return {
     temperature: numberOr(opts.temperature, DEFAULT_TEMPERATURE),
     top_p: numberOr(opts.top_p, DEFAULT_TOP_P),
-    max_tokens: Math.min(numberOr(opts.max_tokens, DEFAULT_MAX_TOKENS), MAX_TOKENS_CAP),
+    // The app sends max_completion_tokens; accept both names or the effort
+    // budget is silently replaced by the default and reasoning can eat it all.
+    max_tokens: Math.min(
+      numberOr(opts.max_tokens, numberOr(opts.max_completion_tokens, DEFAULT_MAX_TOKENS)),
+      MAX_TOKENS_CAP
+    ),
     model: typeof opts.model === 'string' && opts.model.trim() ? opts.model.trim() : '',
     reasoning_effort:
       typeof opts.reasoning_effort === 'string' && opts.reasoning_effort.trim()
@@ -483,15 +488,15 @@ async function callGroq({ apiKey, systemPrompt, messages, options }) {
     include_reasoning: false,
   };
 
-  const attempt = async (model) => {
+  const attempt = async (model, overrides = {}) => {
     const result = await callOpenAiCompatible({
       url: `${groqBaseUrl()}/openai/v1/chat/completions`,
       apiKey,
       model,
       systemPrompt,
       messages,
-      options,
-      extraBody,
+      options: { ...options, ...(overrides.options || {}) },
+      extraBody: { ...extraBody, ...(overrides.extraBody || {}) },
     });
     return { ...result, model };
   };
@@ -499,10 +504,34 @@ async function callGroq({ apiKey, systemPrompt, messages, options }) {
   let result = await attempt(requestedModel);
   if (result.status >= 200 && result.status < 300) {
     const reply = extractOpenAiReply(result.payload);
-    if (!reply) {
+    if (reply) {
+      return { ok: true, reply, model: result.model, provider: 'groq' };
+    }
+    // Empty reply: reasoning likely consumed the whole token budget.
+    // Retry once with low reasoning and a larger budget instead of failing.
+    result = await attempt(requestedModel, {
+      options: { max_tokens: Math.max(options.max_tokens, 1200) },
+      extraBody: { reasoning_effort: 'low' },
+    });
+    if (result.status >= 200 && result.status < 300) {
+      const retryReply = extractOpenAiReply(result.payload);
+      if (retryReply) {
+        return { ok: true, reply: retryReply, model: result.model, provider: 'groq' };
+      }
       return { ok: false, rateLimited: false, error: 'empty_reply' };
     }
-    return { ok: true, reply, model: result.model, provider: 'groq' };
+  }
+
+  if (result.status >= 500) {
+    // Transient provider failure: one retry before giving up.
+    result = await attempt(requestedModel);
+    if (result.status >= 200 && result.status < 300) {
+      const reply = extractOpenAiReply(result.payload);
+      if (reply) {
+        return { ok: true, reply, model: result.model, provider: 'groq' };
+      }
+      return { ok: false, rateLimited: false, error: 'empty_reply' };
+    }
   }
 
   if (isModelMissing(result.status, result.payload, result.raw)) {

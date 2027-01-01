@@ -396,7 +396,29 @@ async function synthesizeFish({ text, audio, refText, refs }) {
   }
 }
 
+// When Hugging Face reports its ZeroGPU quota is exhausted, retrying it on
+// every request only adds delay before the Fish fallback. Remember that for a
+// while and go straight to Fish (when allowed) until the cooldown passes.
+let hfQuotaCooldownUntil = 0;
+
+function hfQuotaCooldownMs() {
+  const value = Number(process.env.HF_QUOTA_COOLDOWN_MS);
+  return Number.isFinite(value) && value >= 0 ? value : 6 * 60 * 60 * 1000;
+}
+
+function isHfQuotaError(err) {
+  const message = String((err && err.message) || err || '');
+  return /ZeroGPU|quota|exceeded your .* limit/i.test(message);
+}
+
+function hfInQuotaCooldown() {
+  return Date.now() < hfQuotaCooldownUntil;
+}
+
 async function synthesizeSpeech({ text, audio, mimeType, refText }) {
+  if (process.env.TTS_MOCK === 'quota') {
+    throw new Error('You have exceeded your ZeroGPU runs limit.');
+  }
   if (process.env.TTS_MOCK === 'fail') {
     throw new Error('Hugging Face TTS mock failure');
   }
@@ -445,10 +467,22 @@ async function synthesizeSpeech({ text, audio, mimeType, refText }) {
 }
 
 async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refText, refs }) {
+  if (hfInQuotaCooldown()) {
+    const quotaErr = new Error('Hugging Face ZeroGPU quota exhausted; in cooldown');
+    quotaErr.code = 'hf_quota_cooldown';
+    if (!allowSlow || !fishApiKey()) {
+      throw quotaErr;
+    }
+    const result = await synthesizeFish({ text, audio, refText, refs });
+    return { ...result, provider: 'fish' };
+  }
   try {
     const result = await synthesizeSpeech({ text, audio, mimeType, refText });
     return { ...result, provider: 'hf' };
   } catch (hfErr) {
+    if (isHfQuotaError(hfErr)) {
+      hfQuotaCooldownUntil = Date.now() + hfQuotaCooldownMs();
+    }
     if (!allowSlow || !fishApiKey()) {
       throw hfErr;
     }

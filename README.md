@@ -38,6 +38,7 @@ curl -s http://127.0.0.1:10000/tts/health
 | `HF_TOKEN` | no** | Hugging Face read token used for Chatterbox TTS. Read on every request and trimmed. Never logged or returned. |
 | `FISH_API_KEY` | no | Fish Audio API key for the slow TTS fallback. Read on every request and trimmed. Never logged or returned. |
 | `FISH_BASE_URL` | no | Override Fish Audio origin (default `https://api.fish.audio`). Useful for local mocks. |
+| `HF_QUOTA_COOLDOWN_MS` | no | How long to skip Hugging Face after a ZeroGPU quota error and go straight to Fish (default 6 hours). |
 | `ALLOWED_ORIGINS` | no | Comma-separated origins allowed to call `POST /api/chat` and `POST /tts`. Default: `https://mira-chat-0601.apps.grok.bot`. |
 | `DAILY_GLOBAL_LIMIT` | no | Max chat requests per UTC day across all clients. Default: `300`. Resets at UTC midnight. |
 | `RELAY_TOKEN` | no | Optional shared secret. When set, `POST /api/chat` and `POST /tts` must send a matching `X-Relay-Token` header. Leave unset for the public web app. Intended for future server-to-server use. |
