@@ -9,6 +9,8 @@ const DEFAULT_FISH_BASE = 'https://api.fish.audio';
 const FISH_MODEL = 's3-pro-free';
 const MAX_TEXT_CHARS = 600;
 const MAX_REF_BYTES = 2 * 1024 * 1024;
+const MAX_REFS = 4;
+const MAX_REFS_TOTAL_BYTES = 3 * 1024 * 1024;
 const DEFAULT_ENDPOINT = '/generate_tts_audio';
 const POPPY_REF_TEXT =
   "You try to escape? He'll kill you before you ever reach that front door. He's the reason I was trapped in that god-awful case for so long. You have no idea the things he's done. Let me help you kill him. Let me help you save everyone.";
@@ -67,9 +69,9 @@ function shortDetail(err) {
   return text || 'TTS request failed';
 }
 
-function decodeRefAudio(refB64) {
+function decodeBase64Audio(refB64, label) {
   if (typeof refB64 !== 'string' || !refB64.trim()) {
-    return { error: 'ref_b64 is required and must be a base64 string' };
+    return { error: `${label} is required and must be a base64 string` };
   }
   let payload = refB64.trim();
   const comma = payload.indexOf(',');
@@ -78,21 +80,55 @@ function decodeRefAudio(refB64) {
   }
   payload = payload.replace(/\s+/g, '');
   if (!payload || /[^A-Za-z0-9+/=]/.test(payload)) {
-    return { error: 'ref_b64 must be valid base64' };
+    return { error: `${label} must be valid base64` };
   }
   let buffer;
   try {
     buffer = Buffer.from(payload, 'base64');
   } catch {
-    return { error: 'ref_b64 must be valid base64' };
+    return { error: `${label} must be valid base64` };
   }
   if (!buffer.length) {
-    return { error: 'ref_b64 decoded to empty audio' };
-  }
-  if (buffer.length > MAX_REF_BYTES) {
-    return { error: 'reference audio exceeds 2 MB decoded' };
+    return { error: `${label} decoded to empty audio` };
   }
   return { buffer };
+}
+
+function decodeRefAudio(refB64) {
+  const decoded = decodeBase64Audio(refB64, 'ref_b64');
+  if (decoded.error) return decoded;
+  if (decoded.buffer.length > MAX_REF_BYTES) {
+    return { error: 'reference audio exceeds 2 MB decoded' };
+  }
+  return decoded;
+}
+
+function validateRefs(refs) {
+  if (!Array.isArray(refs)) {
+    return { error: 'refs must be an array' };
+  }
+  if (refs.length < 1 || refs.length > MAX_REFS) {
+    return { error: 'refs must contain 1-4 items' };
+  }
+  const decodedRefs = [];
+  let total = 0;
+  for (let i = 0; i < refs.length; i += 1) {
+    const item = refs[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { error: `refs[${i}] must be an object` };
+    }
+    if (typeof item.text !== 'string') {
+      return { error: `refs[${i}].text must be a string` };
+    }
+    const decoded = decodeBase64Audio(item.b64, `refs[${i}].b64`);
+    if (decoded.error) return decoded;
+    total += decoded.buffer.length;
+    if (total > MAX_REFS_TOTAL_BYTES) {
+      return { error: 'refs decoded audio exceeds 3 MB total' };
+    }
+    decodedRefs.push({ audio: decoded.buffer, text: item.text });
+  }
+  return { refs: decodedRefs };
 }
 
 function validateTtsBody(body) {
@@ -128,7 +164,13 @@ function validateTtsBody(body) {
     }
     refText = body.ref_text;
   }
-  return { text, audio: decoded.buffer, mimeType: 'audio/mpeg', allowSlow, refText };
+  let refs = null;
+  if (body.refs !== undefined) {
+    const validatedRefs = validateRefs(body.refs);
+    if (validatedRefs.error) return validatedRefs;
+    refs = validatedRefs.refs;
+  }
+  return { text, audio: decoded.buffer, mimeType: 'audio/mpeg', allowSlow, refText, refs };
 }
 
 function remainingMs(deadline) {
@@ -301,7 +343,7 @@ function mockMp3() {
   return Buffer.from('ID3mock-fish-audio-mp3');
 }
 
-async function synthesizeFish({ text, audio, refText }) {
+async function synthesizeFish({ text, audio, refText, refs }) {
   if (process.env.FISH_MOCK === '1') {
     return { bytes: mockMp3(), contentType: 'audio/mpeg' };
   }
@@ -311,10 +353,14 @@ async function synthesizeFish({ text, audio, refText }) {
     throw new Error('FISH_API_KEY is not configured');
   }
 
+  const references =
+    Array.isArray(refs) && refs.length
+      ? refs.map((item) => ({ audio: new Uint8Array(item.audio), text: item.text }))
+      : [{ audio: new Uint8Array(audio), text: refText || POPPY_REF_TEXT }];
   const payload = encode({
     text,
     format: 'mp3',
-    references: [{ audio: new Uint8Array(audio), text: refText || POPPY_REF_TEXT }],
+    references,
   });
 
   const controller = new AbortController();
@@ -398,7 +444,7 @@ async function synthesizeSpeech({ text, audio, mimeType, refText }) {
   }
 }
 
-async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refText }) {
+async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refText, refs }) {
   try {
     const result = await synthesizeSpeech({ text, audio, mimeType, refText });
     return { ...result, provider: 'hf' };
@@ -407,7 +453,7 @@ async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refTex
       throw hfErr;
     }
     try {
-      const result = await synthesizeFish({ text, audio, refText });
+      const result = await synthesizeFish({ text, audio, refText, refs });
       return { ...result, provider: 'fish' };
     } catch (fishErr) {
       throw new Error(`HF failed (${shortDetail(hfErr)}); Fish failed (${shortDetail(fishErr)})`);
@@ -422,6 +468,8 @@ module.exports = {
   FISH_MODEL,
   MAX_TEXT_CHARS,
   MAX_REF_BYTES,
+  MAX_REFS,
+  MAX_REFS_TOTAL_BYTES,
   POPPY_REF_TEXT,
   hfToken,
   fishApiKey,

@@ -598,6 +598,20 @@ describe('TTS routes', () => {
     assert.equal(body.error, 'invalid_request');
   });
 
+  test('POST /tts still succeeds on the HF mock path when refs is present', async () => {
+    const res = await fetch(`${relay.url}/tts`, {
+      method: 'POST',
+      headers: chatHeaders(),
+      body: JSON.stringify(
+        ttsPayload({
+          refs: [{ b64: Buffer.from('ID3extra-clip').toString('base64'), text: 'Extra clip.' }],
+        })
+      ),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-tts-provider'), 'hf');
+  });
+
   test('POST /tts rejects a disallowed Origin with 403', async () => {
     const res = await fetch(`${relay.url}/tts`, {
       method: 'POST',
@@ -778,5 +792,40 @@ describe('Fish Audio slow fallback', () => {
     assert.equal(res.status, 200);
     assert.equal(fishState.calls.length, 1);
     assert.equal(fishState.calls[0].decoded.references[0].text, override);
+  });
+
+  test('sends one Fish reference per refs item when refs is present', async () => {
+    fishState.calls = [];
+    const refs = [
+      { b64: Buffer.from('ID3clip-one').toString('base64'), text: 'First clip transcript.' },
+      { b64: Buffer.from('ID3clip-two').toString('base64'), text: 'Second clip transcript.' },
+    ];
+    const res = await fetch(`${relay.url}/tts`, {
+      method: 'POST',
+      headers: chatHeaders(),
+      body: JSON.stringify(ttsPayload({ allow_slow: true, refs })),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(fishState.calls.length, 1);
+    assert.equal(fishState.calls[0].decoded.references.length, 2);
+    assert.equal(fishState.calls[0].decoded.references[0].text, 'First clip transcript.');
+    assert.equal(fishState.calls[0].decoded.references[1].text, 'Second clip transcript.');
+    assert.equal(Buffer.from(fishState.calls[0].decoded.references[0].audio).toString('utf8'), 'ID3clip-one');
+    assert.equal(Buffer.from(fishState.calls[0].decoded.references[1].audio).toString('utf8'), 'ID3clip-two');
+  });
+
+  test('rejects more than 4 refs items', async () => {
+    const refs = Array.from({ length: 5 }, (_, i) => ({
+      b64: Buffer.from(`ID3clip-${i}`).toString('base64'),
+      text: `Clip ${i}`,
+    }));
+    const res = await fetch(`${relay.url}/tts`, {
+      method: 'POST',
+      headers: chatHeaders(),
+      body: JSON.stringify(ttsPayload({ allow_slow: true, refs })),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.error, 'invalid_request');
   });
 });

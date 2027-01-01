@@ -15,7 +15,7 @@ const {
 
 const DEFAULT_PORT = 10000;
 const MAX_BODY_BYTES = 200 * 1024;
-const MAX_TTS_BODY_BYTES = 3 * 1024 * 1024;
+const MAX_TTS_BODY_BYTES = 5 * 1024 * 1024;
 const RATE_LIMIT_MAX = 10;
 const TTS_RATE_LIMIT_MAX = 20;
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -807,6 +807,7 @@ async function handleTts(req, res, headers) {
       mimeType: validated.mimeType,
       allowSlow: validated.allowSlow,
       refText: validated.refText,
+      refs: validated.refs,
     });
     res.writeHead(200, {
       'Content-Type': audio.contentType || 'audio/wav',
