@@ -57,8 +57,11 @@ function fishConfigured() {
   return Boolean(fishApiKey());
 }
 
-function fishReferenceId() {
-  const value = process.env.FISH_REFERENCE_ID;
+function fishReferenceId(character) {
+  // Per-character trained Fish voice models. Default (Poppy) uses
+  // FISH_REFERENCE_ID; Huggy uses FISH_REFERENCE_ID_HUGGY.
+  const envName = character === 'huggy' ? 'FISH_REFERENCE_ID_HUGGY' : 'FISH_REFERENCE_ID';
+  const value = process.env[envName];
   return typeof value === 'string' ? value.trim() : '';
 }
 
@@ -348,7 +351,7 @@ function mockMp3() {
   return Buffer.from('ID3mock-fish-audio-mp3');
 }
 
-async function synthesizeFish({ text, audio, refText, refs }) {
+async function synthesizeFish({ text, audio, refText, refs, character }) {
   if (process.env.FISH_MOCK === '1') {
     return { bytes: mockMp3(), contentType: 'audio/mpeg' };
   }
@@ -365,7 +368,7 @@ async function synthesizeFish({ text, audio, refText, refs }) {
   // Prefer the trained Poppy voice model in Fish Audio when configured:
   // a reference_id model sounds closer to the character than zero-shot
   // reference clips guessed fresh on every request.
-  const referenceId = fishReferenceId();
+  const referenceId = fishReferenceId(character);
   const payload = encode(
     referenceId
       ? { text, format: 'mp3', reference_id: referenceId }
@@ -475,14 +478,18 @@ async function synthesizeSpeech({ text, audio, mimeType, refText }) {
   }
 }
 
-async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refText, refs }) {
+async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refText, refs, character }) {
+  if (character === 'huggy' && fishReferenceId('huggy') && fishApiKey()) {
+    const result = await synthesizeFish({ text, audio, refText, refs, character });
+    return { ...result, provider: 'fish' };
+  }
   if (hfInQuotaCooldown()) {
     const quotaErr = new Error('Hugging Face ZeroGPU quota exhausted; in cooldown');
     quotaErr.code = 'hf_quota_cooldown';
     if (!allowSlow || !fishApiKey()) {
       throw quotaErr;
     }
-    const result = await synthesizeFish({ text, audio, refText, refs });
+    const result = await synthesizeFish({ text, audio, refText, refs, character });
     return { ...result, provider: 'fish' };
   }
   try {
@@ -496,7 +503,7 @@ async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refTex
       throw hfErr;
     }
     try {
-      const result = await synthesizeFish({ text, audio, refText, refs });
+      const result = await synthesizeFish({ text, audio, refText, refs, character });
       return { ...result, provider: 'fish' };
     } catch (fishErr) {
       throw new Error(`HF failed (${shortDetail(hfErr)}); Fish failed (${shortDetail(fishErr)})`);

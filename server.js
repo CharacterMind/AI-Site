@@ -837,6 +837,7 @@ async function handleTts(req, res, headers) {
       allowSlow: validated.allowSlow,
       refText: validated.refText,
       refs: validated.refs,
+      character: typeof parsed.character === 'string' ? parsed.character : '',
     });
     res.writeHead(200, {
       'Content-Type': audio.contentType || 'audio/wav',
