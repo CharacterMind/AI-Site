@@ -330,6 +330,37 @@ describe('Character.Mind chat relay', () => {
     assert.equal(mockState.chatCalls[0].messages[0].role, 'system');
   });
 
+  test('empty Groq reply retries with low reasoning and honors max_completion_tokens', async () => {
+    mockState.chatCalls = [];
+    let calls = 0;
+    mockState.chatHandler = (_req, res) => {
+      calls += 1;
+      if (calls === 1) {
+        json(res, 200, { choices: [{ message: { role: 'assistant', content: '' } }] });
+        return;
+      }
+      json(res, 200, {
+        choices: [{ message: { role: 'assistant', content: 'Retry reply' } }],
+      });
+    };
+    const res = await fetch(`${relay.url}/api/chat`, {
+      method: 'POST',
+      headers: chatHeaders(),
+      body: JSON.stringify(chatPayload({
+        options: { max_completion_tokens: 700, reasoning_effort: 'high' },
+      })),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.reply, 'Retry reply');
+    assert.equal(mockState.chatCalls.length, 2);
+    assert.equal(mockState.chatCalls[0].max_tokens, 700);
+    assert.equal(mockState.chatCalls[0].reasoning_effort, 'high');
+    assert.equal(mockState.chatCalls[1].reasoning_effort, 'low');
+    assert.ok(mockState.chatCalls[1].max_tokens >= 1200);
+    mockState.chatHandler = null;
+  });
+
   test('falls back after Groq model_not_found', async () => {
     mockState.chatCalls = [];
     mockState.modelsCalls = 0;
@@ -827,5 +858,39 @@ describe('Fish Audio slow fallback', () => {
     assert.equal(res.status, 400);
     const body = await res.json();
     assert.equal(body.error, 'invalid_request');
+  });
+});
+
+describe('HF quota cooldown', () => {
+  let relay;
+  before(async () => {
+    relay = await startRelay({ TTS_MOCK: 'quota', FISH_MOCK: '1', FISH_API_KEY: 'fish-test-key' });
+  });
+  after(async () => { if (relay) await relay.stop(); });
+
+  test('quota failure falls back to Fish, then skips HF during cooldown', async () => {
+    const first = await fetch(`${relay.url}/tts`, {
+      method: 'POST', headers: chatHeaders(),
+      body: JSON.stringify(ttsPayload({ allow_slow: true })),
+    });
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get('x-tts-provider'), 'fish');
+    await first.arrayBuffer();
+
+    const fast = await fetch(`${relay.url}/tts`, {
+      method: 'POST', headers: chatHeaders(),
+      body: JSON.stringify(ttsPayload()),
+    });
+    assert.equal(fast.status, 503);
+    const body = await fast.json();
+    assert.match(body.detail, /cooldown/);
+
+    const second = await fetch(`${relay.url}/tts`, {
+      method: 'POST', headers: chatHeaders(),
+      body: JSON.stringify(ttsPayload({ allow_slow: true })),
+    });
+    assert.equal(second.status, 200);
+    assert.equal(second.headers.get('x-tts-provider'), 'fish');
+    await second.arrayBuffer();
   });
 });
