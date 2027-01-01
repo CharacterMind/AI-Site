@@ -371,8 +371,8 @@ async function synthesizeFish({ text, audio, refText, refs, character }) {
   const referenceId = fishReferenceId(character);
   const payload = encode(
     referenceId
-      ? { text, format: 'mp3', reference_id: referenceId }
-      : { text, format: 'mp3', references }
+      ? { text, format: 'mp3', reference_id: referenceId, latency: 'low', chunk_length: 100 }
+      : { text, format: 'mp3', references, latency: 'low', chunk_length: 100 }
   );
 
   const controller = new AbortController();
