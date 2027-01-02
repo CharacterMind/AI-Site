@@ -65,7 +65,6 @@ function fishConfigured() {
 // number of characters can be voiced. Add a character = drop in voices/<id>.mp3
 // and one line here.
 const VOICE_REFS = {
-  bunzo: [{ file: 'bunzo.mp3', text: 'I know when your birthday is! June 28th! I know when your birthday is! June 28th! I know when your birthday is! June 28th!' }],
   kissy: [{ file: 'kissy.mp3', text: 'Preparing for departure in 3, 2, 1! Choo-choo!' }],
   huggy: [{ file: 'huggy.mp3', text: 'A hug a day keeps the monsters away!' }],
   poppy: [
@@ -91,6 +90,7 @@ function fishReferenceId(character) {
   // Per-character trained Fish voice models. Default (Poppy) uses
   // FISH_REFERENCE_ID; Huggy uses FISH_REFERENCE_ID_HUGGY.
   if (character === 'mommy') return '3a123b47a0294b9bb3bf3e508f10ac3b';
+  if (character === 'bunzo') return '2070e2fd34144998ae618bb5c06b6147';
   if (VOICE_REFS[character]) return '';
   const envName = character === 'huggy' ? 'FISH_REFERENCE_ID_HUGGY' : 'FISH_REFERENCE_ID';
   const value = process.env[envName];
@@ -513,7 +513,7 @@ async function synthesizeSpeech({ text, audio, mimeType, refText }) {
 }
 
 async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refText, refs, character }) {
-  if (((character === 'huggy' && fishReferenceId('huggy')) || VOICE_REFS[character]) && fishApiKey()) {
+  if (((character === 'huggy' && fishReferenceId('huggy')) || character === 'mommy' || character === 'bunzo' || VOICE_REFS[character]) && fishApiKey()) {
     const result = await synthesizeFish({ text, audio, refText, refs, character });
     return { ...result, provider: 'fish' };
   }
