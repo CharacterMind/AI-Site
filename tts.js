@@ -1,6 +1,8 @@
 'use strict';
 
 const { encode } = require('@msgpack/msgpack');
+const fs = require('fs');
+const path = require('path');
 
 const SPACE_ID = 'ResembleAI/Chatterbox';
 const TTS_TIMEOUT_MS = 50_000;
@@ -57,9 +59,28 @@ function fishConfigured() {
   return Boolean(fishApiKey());
 }
 
+
+// Unlimited character voices: reference clips live in this repo under voices/,
+// sent inline to Fish on each request. No Fish voice slots are used, so any
+// number of characters can be voiced. Add a character = drop in voices/<id>.mp3
+// and one line here.
+const VOICE_REFS = {
+  kissy: { file: 'kissy.mp3', text: 'Preparing for departure in 3, 2, 1! Choo-choo!' },
+};
+const voiceRefCache = {};
+function voiceRefFor(character) {
+  const entry = VOICE_REFS[character];
+  if (!entry) return null;
+  if (!voiceRefCache[character]) {
+    voiceRefCache[character] = fs.readFileSync(path.join(__dirname, 'voices', entry.file));
+  }
+  return { audio: voiceRefCache[character], text: entry.text };
+}
+
 function fishReferenceId(character) {
   // Per-character trained Fish voice models. Default (Poppy) uses
   // FISH_REFERENCE_ID; Huggy uses FISH_REFERENCE_ID_HUGGY.
+  if (VOICE_REFS[character]) return '';
   const envName = character === 'huggy' ? 'FISH_REFERENCE_ID_HUGGY' : 'FISH_REFERENCE_ID';
   const value = process.env[envName];
   return typeof value === 'string' ? value.trim() : '';
@@ -361,8 +382,10 @@ async function synthesizeFish({ text, audio, refText, refs, character }) {
     throw new Error('FISH_API_KEY is not configured');
   }
 
-  const references =
-    Array.isArray(refs) && refs.length
+  const ownRef = voiceRefFor(character);
+  const references = ownRef
+    ? [{ audio: new Uint8Array(ownRef.audio), text: ownRef.text }]
+    : Array.isArray(refs) && refs.length
       ? refs.map((item) => ({ audio: new Uint8Array(item.audio), text: item.text }))
       : [{ audio: new Uint8Array(audio), text: refText || POPPY_REF_TEXT }];
   // Prefer the trained Poppy voice model in Fish Audio when configured:
@@ -479,7 +502,7 @@ async function synthesizeSpeech({ text, audio, mimeType, refText }) {
 }
 
 async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refText, refs, character }) {
-  if (character === 'huggy' && fishReferenceId('huggy') && fishApiKey()) {
+  if (((character === 'huggy' && fishReferenceId('huggy')) || VOICE_REFS[character]) && fishApiKey()) {
     const result = await synthesizeFish({ text, audio, refText, refs, character });
     return { ...result, provider: 'fish' };
   }
