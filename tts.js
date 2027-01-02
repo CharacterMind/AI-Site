@@ -163,6 +163,22 @@ const VOICE_REFS = {
     { file: 'giblet-ref-6.mp3', text: 'And the rest of them, up at Safe Haven? I heard things.' },
     { file: 'giblet-ref-7.mp3', text: 'We cannot stay here. I got a place. Just follow me.' },
   ],
+  gracie: [
+    { file: 'gracie-ref-1.mp3', text: 'The friends all love this game. Drop the blocks into the correct hole.' },
+    { file: 'gracie-ref-2.mp3', text: 'Hey there, wonderful! Do you want to feel comfortable? Do you want to feel safe?' },
+    { file: 'gracie-ref-3.mp3', text: 'Let us give ourselves a big hug. How does that feel?' },
+    { file: 'gracie-ref-4.mp3', text: 'It is too squishy, right? All that meat and bone. Yuck!' },
+    { file: 'gracie-ref-5.mp3', text: 'Would it not feel nicer to be made of felt and fluff?' },
+    { file: 'gracie-ref-6.mp3', text: 'Let us hug our Huggy and Kissy toys. Do they not feel so soft?' },
+    { file: 'gracie-ref-7.mp3', text: 'I wish I could be soft like Huggy and Kissy. Do you not?' },
+  ],
+  lily: [
+    { file: 'lily-ref-1.mp3', text: 'Well, that is not a nice thing to say, Candy.' },
+    { file: 'lily-ref-2.mp3', text: 'What is a nicer way to tell a friend that they smell like gore?' },
+    { file: 'lily-ref-3.mp3', text: 'Now? No, no, no. We have to set up for the party.' },
+    { file: 'lily-ref-4.mp3', text: 'Can you be a good toy and bring me the crumpets from the oven in the basement?' },
+    { file: 'lily-ref-5.mp3', text: 'Oh, he is going to love these! Let us set the mood with a little music.' },
+  ],
   kissy: [{ file: 'kissy.mp3', text: 'Preparing for departure in 3, 2, 1! Choo-choo!' }],
   huggy: [{ file: 'huggy.mp3', text: 'A hug a day keeps the monsters away!' }],
   poppy: [
@@ -611,7 +627,7 @@ async function synthesizeSpeech({ text, audio, mimeType, refText }) {
 }
 
 async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refText, refs, character }) {
-  if (((character === 'huggy' && fishReferenceId('huggy')) || character === 'mommy' || character === 'bunzo' || character === 'pj' || character === 'catnap' || character === 'bubba' || character === 'bobby' || character === 'dogday' || character === 'hoppy' || character === 'crafty' || character === 'kickin' || character === 'picky' || character === 'delight' || character === 'doey' || character === 'piano' || character === 'yarnaby' || character === 'doctor' || character === 'giblet' || VOICE_REFS[character]) && fishApiKey()) {
+  if (((character === 'huggy' && fishReferenceId('huggy')) || character === 'mommy' || character === 'bunzo' || character === 'pj' || character === 'catnap' || character === 'bubba' || character === 'bobby' || character === 'dogday' || character === 'hoppy' || character === 'crafty' || character === 'kickin' || character === 'picky' || character === 'delight' || character === 'doey' || character === 'piano' || character === 'yarnaby' || character === 'doctor' || character === 'giblet' || character === 'gracie' || character === 'lily' || VOICE_REFS[character]) && fishApiKey()) {
     const result = await synthesizeFish({ text, audio, refText, refs, character });
     return { ...result, provider: 'fish' };
   }
