@@ -140,11 +140,7 @@ const VOICE_REFS = {
     { file: 'piano-ref-3.mp3', text: "Wanna hear a little song that I've made just for you? It goes a little something like this." },
   ],
   yarnaby: [
-    { file: 'yarnaby-ref-1.mp3', text: "The name's Yarnaby. Would you warn-a-be my friend?" },
-    { file: 'yarnaby-ref-2.mp3', text: 'Press the button to brush my mane.' },
-    { file: 'yarnaby-ref-3.mp3', text: 'Brushy brushy brushy brushy.' },
-    { file: 'yarnaby-ref-4.mp3', text: "Wow! Yarn't I glad to have a friend like you! Get it? Because I'm made of yarn? Yeah, you get it." },
-    { file: 'yarnaby-ref-5.mp3', text: "Without someone like you to love, why, I think I'd just come apart at the seams." },
+    { file: 'yarnaby-ref-1.mp3', text: 'The name is Yarnaby. Would you warn-a-be my friend?' },
   ],
   doctor: [
     { file: 'doctor-ref-1.mp3', text: "Hmm, now what's this? Do I feel something squirming its way beneath my skin? An invasive, foreign little germ, after all this time? Ah, but I see... you. Well, little germ, let's make a game of you." },
