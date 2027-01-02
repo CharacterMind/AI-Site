@@ -87,6 +87,15 @@ const VOICE_REFS = {
     { file: 'bubba-ref-2.mp3', text: 'An elephant always remembers!' },
     { file: 'bubba-ref-3.mp3', text: 'Want to know what I remember about you?' },
   ],
+  bobby: [
+    { file: 'bobby-ref-1.mp3', text: "Hi, I'm Bobby BearHug. Wanna know how much I love you?" },
+    { file: 'bobby-ref-2.mp3', text: 'I love you to the moon and back!' },
+    { file: 'bobby-ref-3.mp3', text: "I'm crazy about you!" },
+    { file: 'bobby-ref-4.mp3', text: "I'm lost without you." },
+    { file: 'bobby-ref-5.mp3', text: "I've been lost a long time." },
+    { file: 'bobby-ref-6.mp3', text: 'Please, take me with you this time.' },
+    { file: 'bobby-ref-7.mp3', text: "You won't leave me, will you?" },
+  ],
   kissy: [{ file: 'kissy.mp3', text: 'Preparing for departure in 3, 2, 1! Choo-choo!' }],
   huggy: [{ file: 'huggy.mp3', text: 'A hug a day keeps the monsters away!' }],
   poppy: [
@@ -112,6 +121,7 @@ function fishReferenceId(character) {
   // Per-character trained Fish voice models. Default (Poppy) uses
   // FISH_REFERENCE_ID; Huggy uses FISH_REFERENCE_ID_HUGGY.
   if (character === 'bunzo') return '2070e2fd34144998ae618bb5c06b6147';
+  if (character === 'dogday') return 'c01378cbb7f94b5f8ac2de1d73b3bb8e';
   if (VOICE_REFS[character]) return '';
   const envName = character === 'huggy' ? 'FISH_REFERENCE_ID_HUGGY' : 'FISH_REFERENCE_ID';
   const value = process.env[envName];
@@ -534,7 +544,7 @@ async function synthesizeSpeech({ text, audio, mimeType, refText }) {
 }
 
 async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refText, refs, character }) {
-  if (((character === 'huggy' && fishReferenceId('huggy')) || character === 'mommy' || character === 'bunzo' || character === 'pj' || character === 'catnap' || character === 'bubba' || VOICE_REFS[character]) && fishApiKey()) {
+  if (((character === 'huggy' && fishReferenceId('huggy')) || character === 'mommy' || character === 'bunzo' || character === 'pj' || character === 'catnap' || character === 'bubba' || character === 'bobby' || character === 'dogday' || VOICE_REFS[character]) && fishApiKey()) {
     const result = await synthesizeFish({ text, audio, refText, refs, character });
     return { ...result, provider: 'fish' };
   }
