@@ -65,6 +65,11 @@ function fishConfigured() {
 // number of characters can be voiced. Add a character = drop in voices/<id>.mp3
 // and one line here.
 const VOICE_REFS = {
+  mommy: [
+    { file: 'mommy-ref-1.mp3', text: "A new playmate! It's been so long. Isn't this exciting? Mommy loves that idea! You're going to have so much fun." },
+    { file: 'mommy-ref-2.mp3', text: 'Obey the rules, sweetie. Mommy hates cheaters. How dare you disobey me! I will find you!' },
+    { file: 'mommy-ref-3.mp3', text: "They called me Mommy because I was the closest thing they ever had to one. They left Mommy to die alone. Mommy didn't deserve that." },
+  ],
   kissy: [{ file: 'kissy.mp3', text: 'Preparing for departure in 3, 2, 1! Choo-choo!' }],
   huggy: [{ file: 'huggy.mp3', text: 'A hug a day keeps the monsters away!' }],
   poppy: [
@@ -89,7 +94,6 @@ function voiceRefsFor(character) {
 function fishReferenceId(character) {
   // Per-character trained Fish voice models. Default (Poppy) uses
   // FISH_REFERENCE_ID; Huggy uses FISH_REFERENCE_ID_HUGGY.
-  if (character === 'mommy') return '3a123b47a0294b9bb3bf3e508f10ac3b';
   if (character === 'bunzo') return '2070e2fd34144998ae618bb5c06b6147';
   if (VOICE_REFS[character]) return '';
   const envName = character === 'huggy' ? 'FISH_REFERENCE_ID_HUGGY' : 'FISH_REFERENCE_ID';
