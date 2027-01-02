@@ -96,6 +96,13 @@ const VOICE_REFS = {
     { file: 'bobby-ref-6.mp3', text: 'Please, take me with you this time.' },
     { file: 'bobby-ref-7.mp3', text: "You won't leave me, will you?" },
   ],
+  hoppy: [
+    { file: 'hoppy-ref-1.mp3', text: "I'm Hoppy Hopscotch! Wanna try hopping to the moon with me?" },
+    { file: 'hoppy-ref-2.mp3', text: "On three with me! One, two, three! Heh, didn't get very far, did we?" },
+    { file: 'hoppy-ref-3.mp3', text: "Again! One, two, three! Nope, still didn't make it." },
+    { file: 'hoppy-ref-4.mp3', text: "Listen, this won't stop until we make it to the moon!" },
+    { file: 'hoppy-ref-5.mp3', text: "One, two... Oh no, don't look at your feet! None of that matters! Again, again!" },
+  ],
   kissy: [{ file: 'kissy.mp3', text: 'Preparing for departure in 3, 2, 1! Choo-choo!' }],
   huggy: [{ file: 'huggy.mp3', text: 'A hug a day keeps the monsters away!' }],
   poppy: [
@@ -544,7 +551,7 @@ async function synthesizeSpeech({ text, audio, mimeType, refText }) {
 }
 
 async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refText, refs, character }) {
-  if (((character === 'huggy' && fishReferenceId('huggy')) || character === 'mommy' || character === 'bunzo' || character === 'pj' || character === 'catnap' || character === 'bubba' || character === 'bobby' || character === 'dogday' || VOICE_REFS[character]) && fishApiKey()) {
+  if (((character === 'huggy' && fishReferenceId('huggy')) || character === 'mommy' || character === 'bunzo' || character === 'pj' || character === 'catnap' || character === 'bubba' || character === 'bobby' || character === 'dogday' || character === 'hoppy' || VOICE_REFS[character]) && fishApiKey()) {
     const result = await synthesizeFish({ text, audio, refText, refs, character });
     return { ...result, provider: 'fish' };
   }
