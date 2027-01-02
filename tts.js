@@ -117,6 +117,20 @@ const VOICE_REFS = {
     { file: 'kickin-ref-4.mp3', text: "Will you come with me? I'm scared." },
     { file: 'kickin-ref-5.mp3', text: "Here, follow me. I'll step out first." },
   ],
+  picky: [
+    { file: 'picky-ref-1.mp3', text: "Hi there! I'm PickyPiggy! Let's eat!" },
+    { file: 'picky-ref-2.mp3', text: 'Roast beef? Delicious!' },
+    { file: 'picky-ref-3.mp3', text: 'Grilled chicken? Down the hatch!' },
+    { file: 'picky-ref-4.mp3', text: 'Seared elephant? Yum!' },
+    { file: 'picky-ref-5.mp3', text: 'Flayed unicorn?' },
+    { file: 'picky-ref-6.mp3', text: 'Still hungry. Hey, what do you say you and I be friends?' },
+  ],
+  delight: [
+    { file: 'delight-ref-1.mp3', text: 'Hello students! Find my sisters and I to learn facts across a variety of subjects. Press my button to hear some facts on anatomy.' },
+    { file: 'delight-ref-2.mp3', text: 'Did you know that there are 60,000 miles of blood vessels in the human body? For comparison, the Earth around the equator is almost 25,000 miles!' },
+    { file: 'delight-ref-3.mp3', text: 'The smallest bone in your body is the stapes in your ear. Still, damage it and you risk losing your hearing.' },
+    { file: 'delight-ref-4.mp3', text: 'Want to learn more about human organs? Pay close attention in class.' },
+  ],
   kissy: [{ file: 'kissy.mp3', text: 'Preparing for departure in 3, 2, 1! Choo-choo!' }],
   huggy: [{ file: 'huggy.mp3', text: 'A hug a day keeps the monsters away!' }],
   poppy: [
@@ -565,7 +579,7 @@ async function synthesizeSpeech({ text, audio, mimeType, refText }) {
 }
 
 async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refText, refs, character }) {
-  if (((character === 'huggy' && fishReferenceId('huggy')) || character === 'mommy' || character === 'bunzo' || character === 'pj' || character === 'catnap' || character === 'bubba' || character === 'bobby' || character === 'dogday' || character === 'hoppy' || character === 'crafty' || character === 'kickin' || VOICE_REFS[character]) && fishApiKey()) {
+  if (((character === 'huggy' && fishReferenceId('huggy')) || character === 'mommy' || character === 'bunzo' || character === 'pj' || character === 'catnap' || character === 'bubba' || character === 'bobby' || character === 'dogday' || character === 'hoppy' || character === 'crafty' || character === 'kickin' || character === 'picky' || character === 'delight' || VOICE_REFS[character]) && fishApiKey()) {
     const result = await synthesizeFish({ text, audio, refText, refs, character });
     return { ...result, provider: 'fish' };
   }
