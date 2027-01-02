@@ -65,16 +65,25 @@ function fishConfigured() {
 // number of characters can be voiced. Add a character = drop in voices/<id>.mp3
 // and one line here.
 const VOICE_REFS = {
-  kissy: { file: 'kissy.mp3', text: 'Preparing for departure in 3, 2, 1! Choo-choo!' },
+  kissy: [{ file: 'kissy.mp3', text: 'Preparing for departure in 3, 2, 1! Choo-choo!' }],
+  huggy: [{ file: 'huggy.mp3', text: 'A hug a day keeps the monsters away!' }],
+  poppy: [
+    { file: 'poppy-ref-1.mp3', text: "The Prototype knows we're coming by now. You try to escape, he'll kill you before you ever reach that front door. He's the reason I was trapped in that god-awful case for so long." },
+    { file: 'poppy-ref-2.mp3', text: "You have no idea the things he's done. Let me help you kill him. Let me help you save everyone." },
+    { file: 'poppy-ref-3.mp3', text: "We've all seen you, how capable you are. You killed Huggy, you killed Mommy, you freed me. You are perfect for this." },
+  ],
 };
 const voiceRefCache = {};
-function voiceRefFor(character) {
-  const entry = VOICE_REFS[character];
-  if (!entry) return null;
+function voiceRefsFor(character) {
+  const entries = VOICE_REFS[character];
+  if (!entries) return null;
   if (!voiceRefCache[character]) {
-    voiceRefCache[character] = fs.readFileSync(path.join(__dirname, 'voices', entry.file));
+    voiceRefCache[character] = entries.map((entry) => ({
+      audio: fs.readFileSync(path.join(__dirname, 'voices', entry.file)),
+      text: entry.text,
+    }));
   }
-  return { audio: voiceRefCache[character], text: entry.text };
+  return voiceRefCache[character];
 }
 
 function fishReferenceId(character) {
@@ -382,9 +391,9 @@ async function synthesizeFish({ text, audio, refText, refs, character }) {
     throw new Error('FISH_API_KEY is not configured');
   }
 
-  const ownRef = voiceRefFor(character);
-  const references = ownRef
-    ? [{ audio: new Uint8Array(ownRef.audio), text: ownRef.text }]
+  const ownRefs = voiceRefsFor(character);
+  const references = ownRefs
+    ? ownRefs.map((item) => ({ audio: new Uint8Array(item.audio), text: item.text }))
     : Array.isArray(refs) && refs.length
       ? refs.map((item) => ({ audio: new Uint8Array(item.audio), text: item.text }))
       : [{ audio: new Uint8Array(audio), text: refText || POPPY_REF_TEXT }];
