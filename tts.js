@@ -132,10 +132,7 @@ const VOICE_REFS = {
     { file: 'delight-ref-4.mp3', text: 'Want to learn more about human organs? Pay close attention in class.' },
   ],
   doey: [
-    { file: 'doey-ref-1.mp3', text: "Now that hit the spot! I haven't eaten in weeks! Ooh, hiya there, pal! Don't worry, I won't eat you! I'm Doey. I was told to expect you. This way! Follow me!" },
-    { file: 'doey-ref-2.mp3', text: 'Interrogation rooms. They question us here after watching us. Those of us who could speak at all. I always answered. But I never gave them an answer they liked.' },
-    { file: 'doey-ref-3.mp3', text: "There's some nasty falls in this place, but I can get you across. Oh, yes, definitely." },
-    { file: 'doey-ref-4.mp3', text: "There's a safe place up ahead. It's not too far from here." },
+    { file: 'doey-ref-1.mp3', text: 'I heard what you did above. What you survived. If it is all true, then we need your help. The voice out there, the one in the prison, they called him the Doctor.' },
   ],
   piano: [
     { file: 'piano-ref-1.mp3', text: "Hello! I'm Pianosaurus!" },
