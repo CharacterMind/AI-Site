@@ -65,6 +65,7 @@ function fishConfigured() {
 // number of characters can be voiced. Add a character = drop in voices/<id>.mp3
 // and one line here.
 const VOICE_REFS = {
+  mommy: [{ file: 'mommy.mp3', text: "It was always so sad to see the kids go. They called me Mommy because I was the closest thing they ever had to one. But they'd come for games and never come back. They left Mommy to die alone. Mommy didn't deserve that. But you, you worked here. So if anyone deserves to die alone, it's you." }],
   kissy: [{ file: 'kissy.mp3', text: 'Preparing for departure in 3, 2, 1! Choo-choo!' }],
   huggy: [{ file: 'huggy.mp3', text: 'A hug a day keeps the monsters away!' }],
   poppy: [
