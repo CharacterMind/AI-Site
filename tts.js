@@ -131,6 +131,24 @@ const VOICE_REFS = {
     { file: 'delight-ref-3.mp3', text: 'The smallest bone in your body is the stapes in your ear. Still, damage it and you risk losing your hearing.' },
     { file: 'delight-ref-4.mp3', text: 'Want to learn more about human organs? Pay close attention in class.' },
   ],
+  doey: [
+    { file: 'doey-ref-1.mp3', text: "Now that hit the spot! I haven't eaten in weeks! Ooh, hiya there, pal! Don't worry, I won't eat you! I'm Doey. I was told to expect you. This way! Follow me!" },
+    { file: 'doey-ref-2.mp3', text: 'Interrogation rooms. They question us here after watching us. Those of us who could speak at all. I always answered. But I never gave them an answer they liked.' },
+    { file: 'doey-ref-3.mp3', text: "There's some nasty falls in this place, but I can get you across. Oh, yes, definitely." },
+    { file: 'doey-ref-4.mp3', text: "There's a safe place up ahead. It's not too far from here." },
+  ],
+  piano: [
+    { file: 'piano-ref-1.mp3', text: "Hello! I'm Pianosaurus!" },
+    { file: 'piano-ref-2.mp3', text: 'I used to be in a band, then the asteroid hit.' },
+    { file: 'piano-ref-3.mp3', text: "Wanna hear a little song that I've made just for you? It goes a little something like this." },
+  ],
+  yarnaby: [
+    { file: 'yarnaby-ref-1.mp3', text: "The name's Yarnaby. Would you warn-a-be my friend?" },
+    { file: 'yarnaby-ref-2.mp3', text: 'Press the button to brush my mane.' },
+    { file: 'yarnaby-ref-3.mp3', text: 'Brushy brushy brushy brushy.' },
+    { file: 'yarnaby-ref-4.mp3', text: "Wow! Yarn't I glad to have a friend like you! Get it? Because I'm made of yarn? Yeah, you get it." },
+    { file: 'yarnaby-ref-5.mp3', text: "Without someone like you to love, why, I think I'd just come apart at the seams." },
+  ],
   kissy: [{ file: 'kissy.mp3', text: 'Preparing for departure in 3, 2, 1! Choo-choo!' }],
   huggy: [{ file: 'huggy.mp3', text: 'A hug a day keeps the monsters away!' }],
   poppy: [
@@ -579,7 +597,7 @@ async function synthesizeSpeech({ text, audio, mimeType, refText }) {
 }
 
 async function synthesizeWithFallback({ text, audio, mimeType, allowSlow, refText, refs, character }) {
-  if (((character === 'huggy' && fishReferenceId('huggy')) || character === 'mommy' || character === 'bunzo' || character === 'pj' || character === 'catnap' || character === 'bubba' || character === 'bobby' || character === 'dogday' || character === 'hoppy' || character === 'crafty' || character === 'kickin' || character === 'picky' || character === 'delight' || VOICE_REFS[character]) && fishApiKey()) {
+  if (((character === 'huggy' && fishReferenceId('huggy')) || character === 'mommy' || character === 'bunzo' || character === 'pj' || character === 'catnap' || character === 'bubba' || character === 'bobby' || character === 'dogday' || character === 'hoppy' || character === 'crafty' || character === 'kickin' || character === 'picky' || character === 'delight' || character === 'doey' || character === 'piano' || character === 'yarnaby' || VOICE_REFS[character]) && fishApiKey()) {
     const result = await synthesizeFish({ text, audio, refText, refs, character });
     return { ...result, provider: 'fish' };
   }
