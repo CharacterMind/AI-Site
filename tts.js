@@ -151,6 +151,8 @@ const VOICE_REFS = {
     { file: 'doctor-ref-2.mp3', text: "You've blundered along the shadows above, and only managed to squirm all the way down here by the bare skin of your teeth. There are no shadows here that will be of use to you. Not even the ground beneath your feet is yours. There are no places you can hide. Not from me." },
     { file: 'doctor-ref-3.mp3', text: 'The subject scrambles for an advantage. They appear lost and disoriented. Heavy breathing is indicative of fear. And rightly so.' },
     { file: 'doctor-ref-4.mp3', text: "Let's test the response to said fear when pushed into action." },
+    { file: 'doctor-ref-5.mp3', text: 'I have seen enough. Thank you. You may proceed.' },
+    { file: 'doctor-ref-6.mp3', text: 'You know, I never thought I would see another like you. A human. Certainly not an employee like you. But something makes you different.' },
   ],
   kissy: [{ file: 'kissy.mp3', text: 'Preparing for departure in 3, 2, 1! Choo-choo!' }],
   huggy: [{ file: 'huggy.mp3', text: 'A hug a day keeps the monsters away!' }],
