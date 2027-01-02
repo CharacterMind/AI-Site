@@ -172,6 +172,14 @@ const VOICE_REFS = {
     { file: 'gracie-ref-6.mp3', text: 'Let us hug our Huggy and Kissy toys. Do they not feel so soft?' },
     { file: 'gracie-ref-7.mp3', text: 'I wish I could be soft like Huggy and Kissy. Do you not?' },
   ],
+  prototype: [
+    { file: "voices/prototype-ref-1.mp3", text: "I built us a home and kept us safe. And you repaid me by bringing in an outsider." },
+    { file: "voices/prototype-ref-2.mp3", text: "I had hoped your time in the case would help you see reason." },
+    { file: "voices/prototype-ref-3.mp3", text: "I see now, this was my fault." },
+    { file: "voices/prototype-ref-4.mp3", text: "You act like a child because a child is what they made you." },
+    { file: "voices/prototype-ref-5.mp3", text: "Don't be afraid. I can fix you, Poppy. I can make you better." },
+    { file: "voices/prototype-ref-6.mp3", text: "And you... the outsider. Butcher, they call you. Shall we see what you look like wrongside out?" },
+  ],
   lily: [
     { file: 'lily-ref-1.mp3', text: 'Well, that is not a nice thing to say, Candy.' },
     { file: 'lily-ref-2.mp3', text: 'What is a nicer way to tell a friend that they smell like gore?' },
