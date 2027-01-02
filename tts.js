@@ -66,7 +66,6 @@ function fishConfigured() {
 // and one line here.
 const VOICE_REFS = {
   bunzo: [{ file: 'bunzo.mp3', text: 'I know when your birthday is! June 28th! I know when your birthday is! June 28th! I know when your birthday is! June 28th!' }],
-  mommy: [{ file: 'mommy.mp3', text: "It was always so sad to see the kids go. They called me Mommy because I was the closest thing they ever had to one. But they'd come for games and never come back. They left Mommy to die alone. Mommy didn't deserve that. But you, you worked here. So if anyone deserves to die alone, it's you." }],
   kissy: [{ file: 'kissy.mp3', text: 'Preparing for departure in 3, 2, 1! Choo-choo!' }],
   huggy: [{ file: 'huggy.mp3', text: 'A hug a day keeps the monsters away!' }],
   poppy: [
@@ -91,6 +90,7 @@ function voiceRefsFor(character) {
 function fishReferenceId(character) {
   // Per-character trained Fish voice models. Default (Poppy) uses
   // FISH_REFERENCE_ID; Huggy uses FISH_REFERENCE_ID_HUGGY.
+  if (character === 'mommy') return '3a123b47a0294b9bb3bf3e508f10ac3b';
   if (VOICE_REFS[character]) return '';
   const envName = character === 'huggy' ? 'FISH_REFERENCE_ID_HUGGY' : 'FISH_REFERENCE_ID';
   const value = process.env[envName];
